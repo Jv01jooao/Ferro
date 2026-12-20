@@ -262,6 +262,8 @@ typedef enum {
   TK_CONTINUE, // continue
   TK_RANGE,   // range()
   TK_LEN,     // len()
+  // Ferro MVP 2: let binding
+  TK_LET,     // let
   // Try/except/finally
   TK_TRY,     // try
   TK_EXCEPT,  // except
@@ -463,6 +465,7 @@ typedef enum {
   ND_INT_CONV,     // int() builtin - string to int conversion
   ND_FLOAT_CONV,   // float() builtin - string to float conversion
   ND_STR_CONV,     // str() builtin - any to string conversion
+  ND_STR_CONCAT,   // string concatenation: "a" + "b"
   ND_BOOL_CONV,    // bool() builtin - truthiness conversion
   ND_LEN,          // len() builtin - length of string/array
   ND_GLOBAL,       // global variable declaration
