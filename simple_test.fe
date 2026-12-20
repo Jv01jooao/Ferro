@@ -1,0 +1,51 @@
+// Simple Ferro test
+
+extern "C" {
+    fn printf(fmt: *const u8, ...) -> i32;
+}
+
+fn add(a: i32, b: i32) -> i32 {
+    a + b
+}
+
+fn main() -> i32 {
+    let x = 10;
+    let mut y = 20;
+    y = y + 5;
+    
+    let sum = add(x, y);
+    printf(c"x = %d, y = %d, sum = %d\n", x, y, sum);
+    
+    // References
+    let ref_x = &x;
+    let ref_y = &mut y;
+    *ref_y = 100;
+    
+    printf(c"x = %d, y = %d\n", *ref_x, *ref_y);
+    
+    // Slice
+    let arr = [1, 2, 3, 4, 5];
+    let s = &arr[..];
+    printf(c"slice[0] = %d, len = %d\n", s[0], s.len);
+    
+    // Option
+    let opt: Option<i32> = Some(42);
+    match opt {
+        Some(v) => printf(c"Some: %d\n", v),
+        None => printf(c"None\n"),
+    }
+    
+    // Result
+    let res: Result<i32, &str> = Ok(100);
+    match res {
+        Ok(v) => printf(c"Ok: %d\n", v),
+        Err(e) => printf(c"Err: %s\n", e),
+    }
+    
+    // defer
+    defer {
+        printf(c"defer executed\n");
+    }
+    
+    0
+}

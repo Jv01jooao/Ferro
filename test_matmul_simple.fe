@@ -1,0 +1,9 @@
+def test_matmul_simple():
+    a = arange(1, 7, 1)
+    b = arange(1, 7, 1)
+    result = matmul(a, b, 2, 2, 2)
+    return 0
+
+def main():
+    test_matmul_simple()
+    return 0

@@ -1,0 +1,90 @@
+// Mini Game Benchmark: Prime Number Finder Race (Ferro version)
+// More iterations for reliable benchmarking.
+
+cport clock(): long
+
+def is_prime(n: int) -> bool:
+    if n < 2:
+        return False
+    if n == 2:
+        return True
+    if n % 2 == 0:
+        return False
+    
+    i = 3
+    while i * i <= n:
+        if n % i == 0:
+            return False
+        i = i + 2
+    return True
+
+
+def find_primes_in_range(start: int, end: int) -> int:
+    count = 0
+    n = start
+    while n < end:
+        if is_prime(n):
+            count = count + 1
+        n = n + 1
+    return count
+
+
+def prime_sum_range(start: int, end: int) -> int:
+    total = 0
+    n = start
+    while n < end:
+        if is_prime(n):
+            total = total + n
+        n = n + 1
+    return total
+
+
+def run_rounds() -> int:
+    total_primes = 0
+    total_sum = 0
+    round_num = 1
+    while round_num <= 5:
+        start = round_num * 1000
+        end = start + 2000
+        
+        count = find_primes_in_range(start, end)
+        sum_val = prime_sum_range(start, end)
+        
+        total_primes = total_primes + count
+        total_sum = total_sum + sum_val
+        
+        round_num = round_num + 1
+    return total_primes
+
+
+def main():
+    print("==================================================")
+    print("FERRO BENCHMARK: Prime Number Finder Race")
+    print("==================================================")
+    print("Running 10 iterations of 5 rounds each...")
+    print("")
+    
+    iterations = 10
+    iter_count = 0
+    total_primes = 0
+    
+    // Array to store times (simplified)
+    t0 = clock()
+    
+    while iter_count < iterations:
+        run_rounds()
+        iter_count = iter_count + 1
+    
+    t1 = clock()
+    total_ms = (t1 - t0) * 1000 / 1000  // CLOCKS_PER_SEC = 1000 on Windows
+    avg_ms = total_ms / iterations
+    
+    print("")
+    print("==================================================")
+    print("BENCHMARK RESULTS (Ferro)")
+    print("==================================================")
+    print("Total iterations: ", iterations)
+    print("Total time: ", total_ms, " ms")
+    print("Average per iteration: ", avg_ms, " ms")
+    
+    return 0

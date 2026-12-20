@@ -1,0 +1,49 @@
+# Ferro MVP 1 - Demo de todas as features
+
+cport puts(s)
+
+def fib(n):
+    if n <= 1:
+        return n
+    else:
+        return fib(n - 1) + fib(n - 2)
+
+def main():
+    # Variaveis implicitas
+    x = 10
+    y = 20
+    z = x + y
+    
+    # Print com multiplos argumentos
+    print(c"x =", x, c"y =", y, c"z =", z)
+    
+    # if/elif/else
+    if x > y:
+        print(c"x > y")
+    elif x < y:
+        print(c"x < y")
+    else:
+        print(c"x == y")
+    
+    # while loop
+    i = 0
+    total = 0
+    while i < 5:
+        total = total + i
+        i = i + 1
+    print(c"soma 0..4 =", total)
+    
+    # True/False
+    ativo = True
+    if ativo:
+        print(c"sistema ativo")
+    
+    # cport - chamar funcao C externa
+    puts(c"Hello via cport!")
+    
+    # Recursao
+    f = fib(10)
+    print(c"fib(10) =", f)
+    
+    # return implicito seria f, mas usamos explicito
+    return 0

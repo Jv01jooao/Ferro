@@ -1,5 +1,42 @@
 #include "chibicc.h"
 
+#ifdef _WIN32
+#include <windows.h>
+
+// open_memstream is not available on Windows
+static FILE *open_memstream(char **bufp, size_t *sizep) {
+  char temp_path[MAX_PATH];
+  GetTempPathA(MAX_PATH, temp_path);
+  char temp_file[MAX_PATH];
+  GetTempFileNameA(temp_path, "chibicc", 0, temp_file);
+  FILE *fp = fopen(temp_file, "w+");
+  if (!fp) return NULL;
+  *bufp = strdup(temp_file);
+  *sizep = 0;
+  return fp;
+}
+
+static void close_memstream(FILE *fp, char **bufp, size_t *sizep) {
+  if (!fp) return;
+  char *temp_file = *bufp;
+  fflush(fp);
+  fseek(fp, 0, SEEK_END);
+  long size = ftell(fp);
+  fseek(fp, 0, SEEK_SET);
+  *sizep = size;
+  *bufp = malloc(size + 1);
+  if (*bufp) {
+    fread(*bufp, 1, size, fp);
+    (*bufp)[size] = '\0';
+  }
+  fclose(fp);
+  if (temp_file) {
+    DeleteFileA(temp_file);
+    free(temp_file);
+  }
+}
+#endif
+
 // Input file
 static File *current_file;
 
@@ -12,6 +49,9 @@ static bool at_bol;
 // True if the current position follows a space character
 static bool has_space;
 
+// True when tokenizing a .fe/.ferro file
+static bool is_ferro_file;
+
 // Reports an error and exit.
 void error(char *fmt, ...) {
   va_list ap;
@@ -23,9 +63,9 @@ void error(char *fmt, ...) {
 
 // Reports an error message in the following format.
 //
-// foo.c:10: x = y + 1;
-//               ^ <error message here>
-static void verror_at(char *filename, char *input, int line_no,
+// foo.c:10:5: x = y + 1;
+//     ^ <error message here>
+static void verror_at(char *filename, char *input, int line_no, int col_no,
                       char *loc, char *fmt, va_list ap) {
   // Find a line containing `loc`.
   char *line = loc;
@@ -36,8 +76,8 @@ static void verror_at(char *filename, char *input, int line_no,
   while (*end && *end != '\n')
     end++;
 
-  // Print out the line.
-  int indent = fprintf(stderr, "%s:%d: ", filename, line_no);
+  // Print out the line with column info.
+  int indent = fprintf(stderr, "%s:%d:%d: ", filename, line_no, col_no);
   fprintf(stderr, "%.*s\n", (int)(end - line), line);
 
   // Show the error message.
@@ -51,27 +91,49 @@ static void verror_at(char *filename, char *input, int line_no,
 
 void error_at(char *loc, char *fmt, ...) {
   int line_no = 1;
-  for (char *p = current_file->contents; p < loc; p++)
-    if (*p == '\n')
+  int col_no = 1;
+  for (char *p = current_file->contents; p < loc; p++) {
+    if (*p == '\n') {
       line_no++;
+      col_no = 1;
+    } else {
+      col_no++;
+    }
+  }
 
   va_list ap;
   va_start(ap, fmt);
-  verror_at(current_file->name, current_file->contents, line_no, loc, fmt, ap);
+  verror_at(current_file->name, current_file->contents, line_no, col_no, loc, fmt, ap);
   exit(1);
 }
 
 void error_tok(Token *tok, char *fmt, ...) {
   va_list ap;
   va_start(ap, fmt);
-  verror_at(tok->file->name, tok->file->contents, tok->line_no, tok->loc, fmt, ap);
+  // Use token's pre-computed line/col if available, otherwise compute
+  int line_no = tok->line_no ? tok->line_no : 1;
+  int col_no = tok->col_no ? tok->col_no : 1;
+  if (!tok->line_no) {
+    // Fallback: compute from location
+    for (char *p = tok->file->contents; p < tok->loc; p++) {
+      if (*p == '\n') {
+        line_no++;
+        col_no = 1;
+      } else {
+        col_no++;
+      }
+    }
+  }
+  verror_at(tok->file->name, tok->file->contents, line_no, col_no, tok->loc, fmt, ap);
   exit(1);
 }
 
 void warn_tok(Token *tok, char *fmt, ...) {
   va_list ap;
   va_start(ap, fmt);
-  verror_at(tok->file->name, tok->file->contents, tok->line_no, tok->loc, fmt, ap);
+  int line_no = tok->line_no ? tok->line_no : 1;
+  int col_no = tok->col_no ? tok->col_no : 1;
+  verror_at(tok->file->name, tok->file->contents, line_no, col_no, tok->loc, fmt, ap);
   va_end(ap);
 }
 
@@ -155,6 +217,44 @@ static int read_punct(char *p) {
   return ispunct(*p) ? 1 : 0;
 }
 
+// Map keyword string to specific token kind (for Ferro MVP 1)
+static TokenKind keyword_kind(char *kw) {
+  if (strcmp(kw, "def") == 0) return TK_DEF;
+  if (strcmp(kw, "fn") == 0) return TK_FN;
+  if (strcmp(kw, "cport") == 0) return TK_CPORT;
+  if (strcmp(kw, "print") == 0) return TK_PRINT;
+  if (strcmp(kw, "input") == 0) return TK_INPUT;
+  if (strcmp(kw, "if") == 0) return TK_IF;
+  if (strcmp(kw, "elif") == 0) return TK_ELIF;
+  if (strcmp(kw, "else") == 0) return TK_ELSE;
+  if (strcmp(kw, "while") == 0) return TK_WHILE;
+  if (strcmp(kw, "for") == 0) return TK_FOR;
+  if (strcmp(kw, "in") == 0) return TK_IN;
+  if (strcmp(kw, "is") == 0) return TK_IS;
+  if (strcmp(kw, "and") == 0) return TK_AND;
+  if (strcmp(kw, "or") == 0) return TK_OR;
+  if (strcmp(kw, "not") == 0) return TK_NOT;
+  if (strcmp(kw, "try") == 0) return TK_TRY;
+  if (strcmp(kw, "except") == 0) return TK_EXCEPT;
+  if (strcmp(kw, "finally") == 0) return TK_FINALLY;
+  if (strcmp(kw, "return") == 0) return TK_RETURN;
+  if (strcmp(kw, "global") == 0) return TK_GLOBAL;
+  if (strcmp(kw, "True") == 0) return TK_TRUE;
+  if (strcmp(kw, "False") == 0) return TK_FALSE;
+  if (strcmp(kw, "None") == 0) return TK_NONE;
+  if (strcmp(kw, "pass") == 0) return TK_PASS;
+  if (strcmp(kw, "break") == 0) return TK_BREAK;
+  if (strcmp(kw, "continue") == 0) return TK_CONTINUE;
+  // Ferro MVP 2: Module system
+  if (strcmp(kw, "import") == 0) return TK_IMPORT;
+  if (strcmp(kw, "from") == 0) return TK_FROM;
+  if (strcmp(kw, "as") == 0) return TK_AS;
+  // Python built-ins
+  if (strcmp(kw, "range") == 0) return TK_RANGE;
+  if (strcmp(kw, "len") == 0) return TK_LEN;
+  return TK_IDENT; // Not a Ferro keyword, keep as identifier
+}
+
 static bool is_keyword(Token *tok) {
   static HashMap map;
 
@@ -168,6 +268,14 @@ static bool is_keyword(Token *tok) {
       "__restrict", "__restrict__", "_Noreturn", "float", "double",
       "typeof", "asm", "_Thread_local", "__thread", "_Atomic",
       "__attribute__",
+      // Ferro MVP1 keywords
+      "def", "fn", "elif", "True", "False", "None", "global", "cport", "print",
+      "input", "pass",
+      // Ferro MVP2 keywords
+      "import", "from", "as",
+      // Python-like keywords
+      "for", "in", "is", "and", "or", "not", "break", "continue",
+      "range", "len", "try", "except", "finally",
     };
 
     for (int i = 0; i < sizeof(kw) / sizeof(*kw); i++)
@@ -452,27 +560,40 @@ static void convert_pp_number(Token *tok) {
   tok->ty = ty;
 }
 
+// Check if token kind is a Ferro-specific keyword
+static bool is_ferro_keyword_kind(TokenKind kind) {
+  return (kind >= TK_DEF && kind <= TK_PASS) ||
+         (kind >= TK_IMPORT && kind <= TK_LEN);
+}
+
 void convert_pp_tokens(Token *tok) {
   for (Token *t = tok; t->kind != TK_EOF; t = t->next) {
-    if (is_keyword(t))
+    // Don't convert Ferro-specific keywords to generic TK_KEYWORD
+    if (is_keyword(t) && !is_ferro_keyword_kind(t->kind)) {
       t->kind = TK_KEYWORD;
-    else if (t->kind == TK_PP_NUM)
+    }
+    else if (t->kind == TK_PP_NUM) {
       convert_pp_number(t);
+    }
   }
 }
 
-// Initialize line info for all tokens.
+// Initialize line and column info for all tokens.
 static void add_line_numbers(Token *tok) {
   char *p = current_file->contents;
-  int n = 1;
+  int line = 1;
+  char *line_start = p;  // start of current line
 
   do {
     if (p == tok->loc) {
-      tok->line_no = n;
+      tok->line_no = line;
+      tok->col_no = (int)(tok->loc - line_start) + 1;  // 1-based column
       tok = tok->next;
     }
-    if (*p == '\n')
-      n++;
+    if (*p == '\n') {
+      line++;
+      line_start = p + 1;  // next line starts after newline
+    }
   } while (*p++);
 }
 
@@ -497,11 +618,77 @@ Token *tokenize(File *file) {
   at_bol = true;
   has_space = false;
 
+  // Track nesting level for braces: {}
+  int nest_brace = 0;
+
+  // Check if this is a Ferro file
+  is_ferro_file = 0;
+  if (strstr(file->name, ".fe") || strstr(file->name, ".ferro")) {
+    is_ferro_file = 1;
+  }
+
+  // Indentation tracking for Ferro files
+  int indent_stack[256];
+  int indent_top = 0;
+  indent_stack[indent_top++] = 0; // Base indentation level (0)
+
   while (*p) {
+    // Handle beginning of line: count leading spaces for indentation
+    // Only track indentation at top level (not inside braces) for Ferro files
+    if (at_bol && is_ferro_file && nest_brace == 0) {
+      int spaces = 0;
+      char *q = p;
+      while (*q == ' ') {
+        spaces++;
+        q++;
+      }
+      // Check for tabs (not allowed)
+      if (*q == '\t')
+        error_at(q, "tabs not allowed in Ferro; use 4 spaces");
+      
+      // Skip the leading spaces
+      p = q;
+      
+      // If line is empty or comment, continue without emitting indent changes
+      if (*p == '\n' || *p == '#' || startswith(p, "//") || startswith(p, "/*")) {
+        // Don't process indentation for empty/comment lines
+      } else {
+        int current_indent = indent_stack[indent_top - 1];
+        if (spaces > current_indent) {
+          // Increase indentation - must be exactly 4 spaces more
+          if (spaces != current_indent + 4)
+            error_at(p - spaces, "indentation must be 4 spaces");
+          indent_stack[indent_top++] = spaces;
+          cur = cur->next = new_token(TK_INDENT, p - spaces, p);
+        } else if (spaces < current_indent) {
+          // Decrease indentation - pop stack until we match
+          while (indent_top > 0 && indent_stack[indent_top - 1] > spaces) {
+            indent_top--;
+            cur = cur->next = new_token(TK_DEDENT, p - spaces, p);
+          }
+          if (indent_top == 0 || indent_stack[indent_top - 1] != spaces)
+            error_at(p - spaces, "inconsistent indentation");
+        }
+        // If spaces == current_indent, no indent change needed
+      }
+      at_bol = false;
+      has_space = false;
+      continue;
+    }
+
     // Skip line comments.
     if (startswith(p, "//")) {
       p += 2;
       while (*p != '\n')
+        p++;
+      has_space = true;
+      continue;
+    }
+
+    // Skip # comments (Ferro style)
+    if (is_ferro_file && *p == '#') {
+      p += 1;
+      while (*p != '\n' && *p != '\0')
         p++;
       has_space = true;
       continue;
@@ -517,15 +704,22 @@ Token *tokenize(File *file) {
       continue;
     }
 
-    // Skip newline.
+    // Handle newline
     if (*p == '\n') {
       p++;
-      at_bol = true;
       has_space = false;
+      
+      // Emit NEWLINE token if in Ferro mode (always, even inside braces)
+      // Indentation tracking (INDENT/DEDENT) is still only at top level
+      if (is_ferro_file) {
+        cur = cur->next = new_token(TK_NEWLINE, p - 1, p);
+      }
+      // new_token sets at_bol=false, so we need to set it to true for the next line
+      at_bol = true;
       continue;
     }
 
-    // Skip whitespace characters.
+    // Skip whitespace characters (but not newline).
     if (isspace(*p)) {
       p++;
       has_space = true;
@@ -550,6 +744,13 @@ Token *tokenize(File *file) {
     // String literal
     if (*p == '"') {
       cur = cur->next = read_string_literal(p, p);
+      p += cur->len;
+      continue;
+    }
+
+    // C string literal c"..."
+    if (startswith(p, "c\"")) {
+      cur = cur->next = read_string_literal(p, p + 1);
       p += cur->len;
       continue;
     }
@@ -615,15 +816,28 @@ Token *tokenize(File *file) {
     // Identifier or keyword
     int ident_len = read_ident(p);
     if (ident_len) {
-      cur = cur->next = new_token(TK_IDENT, p, p + ident_len);
-      p += cur->len;
+      Token *tok = new_token(TK_IDENT, p, p + ident_len);
+      // For Ferro files, map keywords to specific token kinds
+      if (is_ferro_file) {
+        char *kw = strndup(p, ident_len);
+        tok->kind = keyword_kind(kw);
+        free(kw);
+      }
+      cur = cur->next = tok;
+      p += ident_len;
       continue;
     }
 
     // Punctuators
     int punct_len = read_punct(p);
     if (punct_len) {
+      char punct = *p;
       cur = cur->next = new_token(TK_PUNCT, p, p + punct_len);
+      
+      // Track nesting for braces
+      if (punct == '{') nest_brace++;
+      else if (punct == '}') nest_brace--;
+      
       p += cur->len;
       continue;
     }
@@ -631,8 +845,17 @@ Token *tokenize(File *file) {
     error_at(p, "invalid token");
   }
 
+  // At EOF, emit DEDENT tokens to close all open indentation levels
+  if (is_ferro_file) {
+    while (indent_top > 1) {
+      indent_top--;
+      cur = cur->next = new_token(TK_DEDENT, p, p);
+    }
+  }
+
   cur = cur->next = new_token(TK_EOF, p, p);
   add_line_numbers(head.next);
+  
   return head.next;
 }
 
@@ -670,7 +893,15 @@ static char *read_file(char *path) {
   if (buflen == 0 || buf[buflen - 1] != '\n')
     fputc('\n', out);
   fputc('\0', out);
+  
+  // On Windows, open_memstream returns a temp file path in buf.
+  // We need to call close_memstream to read the actual content.
+  #ifdef _WIN32
+  extern void close_memstream(FILE *fp, char **bufp, size_t *sizep);
+  close_memstream(out, &buf, &buflen);
+  #else
   fclose(out);
+  #endif
   return buf;
 }
 
@@ -801,5 +1032,6 @@ Token *tokenize_file(char *path) {
   input_files[file_no + 1] = NULL;
   file_no++;
 
-  return tokenize(file);
+  Token *result = tokenize(file);
+  return result;
 }

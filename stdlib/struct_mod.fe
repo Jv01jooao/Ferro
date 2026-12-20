@@ -1,0 +1,10 @@
+// struct module for testing
+struct Point:
+    x: int
+    y: int
+
+def make_point(x: int, y: int) -> Point:
+    p: Point
+    p.x = x
+    p.y = y
+    return p

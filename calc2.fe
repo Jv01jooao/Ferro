@@ -1,0 +1,46 @@
+cport printf(fmt)
+
+def somar(a, b):
+    return a + b
+
+def subtrair(a, b):
+    return a - b
+
+def multiplicar(a, b):
+    return a * b
+
+def dividir(a, b):
+    if b == 0:
+        print("Erro: divisao por zero")
+        return 0
+    return a / b
+
+# Testes automaticos
+print("=== CALCULADORA FERRO ===")
+print("")
+
+print("Teste soma: 10 + 32 = ", somar(10, 32))
+print("Teste subtracao: 50 - 8 = ", subtrair(50, 8))
+print("Teste multiplicacao: 7 * 6 = ", multiplicar(7, 6))
+print("Teste divisao: 100 / 4 = ", dividir(100, 4))
+print("Teste divisao por zero: 10 / 0 = ", dividir(10, 0))
+print("")
+
+# Calculadora com valores fixos
+print("--- Calculadora demo ---")
+a: int = 15
+b: int = 25
+print("a = ", a)
+print("b = ", b)
+print("a + b = ", somar(a, b))
+print("a - b = ", subtrair(a, b))
+print("a * b = ", multiplicar(a, b))
+print("a / b = ", dividir(a, b))
+print("")
+
+# Loop while
+print("--- Tabuada do 7 ---")
+i: int = 1
+while i <= 10:
+    print("7 x ", i, " = ", multiplicar(7, i))
+    i = i + 1

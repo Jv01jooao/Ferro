@@ -1,5 +1,54 @@
 #include "chibicc.h"
 
+#ifdef _WIN32
+#include <windows.h>
+#include <process.h>
+
+// Windows compatibility layer for POSIX functions
+// strndup is not available on Windows
+char *strndup(const char *s, size_t n) {
+  char *p = malloc(n + 1);
+  if (!p) return NULL;
+  memcpy(p, s, n);
+  p[n] = '\0';
+  return p;
+}
+
+// open_memstream is not available on Windows
+// Use binary mode ("wb+") to avoid \n -> \r\n translation corrupting the buffer
+static FILE *open_memstream(char **bufp, size_t *sizep) {
+  char temp_path[MAX_PATH];
+  GetTempPathA(MAX_PATH, temp_path);
+  char temp_file[MAX_PATH];
+  GetTempFileNameA(temp_path, "chibicc", 0, temp_file);
+  FILE *fp = fopen(temp_file, "wb+");
+  if (!fp) return NULL;
+  *bufp = strdup(temp_file);
+  *sizep = 0;
+  return fp;
+}
+
+static void close_memstream(FILE *fp, char **bufp, size_t *sizep) {
+  if (!fp) return;
+  char *temp_file = *bufp;
+  fflush(fp);
+  fseek(fp, 0, SEEK_END);
+  long size = ftell(fp);
+  fseek(fp, 0, SEEK_SET);
+  *sizep = size;
+  *bufp = malloc(size + 1);
+  if (*bufp) {
+    fread(*bufp, 1, size, fp);
+    (*bufp)[size] = '\0';
+  }
+  fclose(fp);
+  if (temp_file) {
+    DeleteFileA(temp_file);
+    free(temp_file);
+  }
+}
+#endif
+
 typedef enum {
   FILE_NONE, FILE_C, FILE_ASM, FILE_OBJ, FILE_AR, FILE_DSO,
 } FileType;
@@ -27,6 +76,7 @@ static char *opt_o;
 
 static StringArray ld_extra_args;
 static StringArray std_include_paths;
+StringArray module_paths;  // For Ferro module system
 
 char *base_file;
 static char *output_file;
@@ -63,6 +113,10 @@ static void add_default_include_paths(char *argv0) {
   // Keep a copy of the standard include paths for -MMD option.
   for (int i = 0; i < include_paths.len; i++)
     strarray_push(&std_include_paths, include_paths.data[i]);
+
+  // Ferro module paths - for standard library modules
+  strarray_push(&module_paths, format("%s/stdlib", dirname(strdup(argv0))));
+  strarray_push(&module_paths, "C:/codagem/ias/compilador/MinGW/chibicc/stdlib");
 }
 
 static void define(char *str) {
@@ -351,7 +405,11 @@ static FILE *open_file(char *path) {
   if (!path || strcmp(path, "-") == 0)
     return stdout;
 
+#ifdef _WIN32
+  FILE *out = fopen(path, "wb"); // binary mode: prevent \n -> \r\n translation
+#else
   FILE *out = fopen(path, "w");
+#endif
   if (!out)
     error("cannot open output file: %s: %s", path, strerror(errno));
   return out;
@@ -378,7 +436,10 @@ static void cleanup(void) {
 }
 
 static char *create_tmpfile(void) {
-  char *path = strdup("/tmp/chibicc-XXXXXX");
+  char temp_path[MAX_PATH];
+  GetTempPathA(MAX_PATH, temp_path);
+  
+  char *path = format("%schibicc-XXXXXX", temp_path);
   int fd = mkstemp(path);
   if (fd == -1)
     error("mkstemp failed: %s", strerror(errno));
@@ -397,6 +458,16 @@ static void run_subprocess(char **argv) {
     fprintf(stderr, "\n");
   }
 
+#ifdef _WIN32
+  // Windows: use _spawnvp
+  int result = _spawnvp(_P_WAIT, argv[0], (const char * const *)argv);
+  if (result == -1) {
+    fprintf(stderr, "exec failed: %s\n", argv[0]);
+    exit(1);
+  }
+  if (result != 0)
+    exit(result);
+#else
   if (fork() == 0) {
     // Child process. Run a new command.
     execvp(argv[0], argv);
@@ -409,6 +480,7 @@ static void run_subprocess(char **argv) {
   while (wait(&status) > 0);
   if (status != 0)
     exit(1);
+#endif
 }
 
 static void run_cc1(int argc, char **argv, char *input, char *output) {
@@ -515,6 +587,11 @@ static Token *append_tokens(Token *tok1, Token *tok2) {
 static void cc1(void) {
   Token *tok = NULL;
 
+  // If base_file not set via -cc1-input, use first input file
+  if (!base_file && input_paths.len > 0) {
+    base_file = input_paths.data[0];
+  }
+
   // Process -include option
   for (int i = 0; i < opt_include.len; i++) {
     char *incl = opt_include.data[i];
@@ -533,7 +610,9 @@ static void cc1(void) {
   }
 
   // Tokenize and parse.
-  Token *tok2 = must_tokenize_file(base_file);
+  Token *tok2 = tokenize_file(base_file);
+  if (!tok2)
+    error("%s: cannot open file: %s", base_file, strerror(errno));
   tok = append_tokens(tok, tok2);
   tok = preprocess(tok);
 
@@ -552,6 +631,9 @@ static void cc1(void) {
 
   Obj *prog = parse(tok);
 
+  // Run optimization passes
+  optimize(prog);
+
   // Open a temporary output buffer.
   char *buf;
   size_t buflen;
@@ -559,20 +641,28 @@ static void cc1(void) {
 
   // Traverse the AST to emit assembly.
   codegen(prog, output_buf);
+#ifdef _WIN32
+  close_memstream(output_buf, &buf, &buflen);
+#else
   fclose(output_buf);
+#endif
 
-  // Write the asembly text to a file.
+  // Write the assembly text to a file.
   FILE *out = open_file(output_file);
   fwrite(buf, buflen, 1, out);
   fclose(out);
 }
 
 static void assemble(char *input, char *output) {
-  char *cmd[] = {"as", "-c", input, "-o", output, NULL};
+  char *cmd[] = {"C:/mingw64/bin/gcc", "-g", "-c", "-x", "assembler", input, "-o", output, NULL};
   run_subprocess(cmd);
 }
 
 static char *find_file(char *pattern) {
+#ifdef _WIN32
+  // Simple fallback for Windows: assume pattern is a literal path
+  return strdup(pattern);
+#else
   char *path = NULL;
   glob_t buf = {};
   glob(pattern, 0, NULL, &buf);
@@ -580,6 +670,7 @@ static char *find_file(char *pattern) {
     path = strdup(buf.gl_pathv[buf.gl_pathc - 1]);
   globfree(&buf);
   return path;
+#endif
 }
 
 // Returns true if a given file exists.
@@ -613,6 +704,21 @@ static char *find_gcc_libpath(void) {
 }
 
 static void run_linker(StringArray *inputs, char *output) {
+#ifdef _WIN32
+  // On Windows with MinGW, use gcc as the linker driver
+  StringArray arr = {};
+  strarray_push(&arr, "C:/mingw64/bin/gcc");
+  strarray_push(&arr, "-g");
+  strarray_push(&arr, "-mconsole");
+  strarray_push(&arr, "-o");
+  strarray_push(&arr, output);
+  for (int i = 0; i < ld_extra_args.len; i++)
+    strarray_push(&arr, ld_extra_args.data[i]);
+  for (int i = 0; i < inputs->len; i++)
+    strarray_push(&arr, inputs->data[i]);
+  strarray_push(&arr, NULL);
+  run_subprocess(arr.data);
+#else
   StringArray arr = {};
 
   strarray_push(&arr, "ld");
@@ -677,6 +783,7 @@ static void run_linker(StringArray *inputs, char *output) {
   strarray_push(&arr, NULL);
 
   run_subprocess(arr.data);
+#endif
 }
 
 static FileType get_file_type(char *filename) {
@@ -693,6 +800,10 @@ static FileType get_file_type(char *filename) {
     return FILE_C;
   if (endswith(filename, ".s"))
     return FILE_ASM;
+  if (endswith(filename, ".fe"))
+    return FILE_C;
+  if (endswith(filename, ".ferro"))
+    return FILE_C;
 
   error("<command line>: unknown file extension: %s", filename);
 }

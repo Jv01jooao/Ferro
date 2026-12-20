@@ -1,0 +1,95 @@
+// Mini Game: Prime Number Finder Race (Ferro version)
+// A simple computational game that finds prime numbers in a range.
+// Exercises: loops, function calls, array operations, math.
+
+// We need a simple timer - use cport for clock()
+cport clock(): long
+
+def is_prime(n: int) -> bool:
+    if n < 2:
+        return False
+    if n == 2:
+        return True
+    if n % 2 == 0:
+        return False
+    
+    i = 3
+    while i * i <= n:
+        if n % i == 0:
+            return False
+        i = i + 2
+    return True
+
+
+def find_primes_in_range(start: int, end: int) -> int:
+    // Returns count of primes found (we'll use global for list)
+    count = 0
+    n = start
+    while n < end:
+        if is_prime(n):
+            count = count + 1
+        n = n + 1
+    return count
+
+
+def prime_sum_range(start: int, end: int) -> int:
+    total = 0
+    n = start
+    while n < end:
+        if is_prime(n):
+            total = total + n
+        n = n + 1
+    return total
+
+
+def play_round(round_num: int, start: int, end: int) -> int:
+    t0 = clock()
+    count = find_primes_in_range(start, end)
+    sum_val = prime_sum_range(start, end)
+    t1 = clock()
+    
+    // clock() returns clock ticks, convert to milliseconds
+    // CLOCKS_PER_SEC is typically 1000 on Windows
+    elapsed_ms = (t1 - t0) * 1000 / 1000  // Simplified
+    
+    print("Round ", round_num, ": Range [", start, ", ", end, ") -> ", count, " primes, sum=", sum_val, ", time=", elapsed_ms, "ms")
+    return count
+
+
+def main():
+    print("==================================================")
+    print("FERRO: Mini Game - Prime Number Finder Race")
+    print("==================================================")
+    
+    game_t0 = clock()
+    total_primes = 0
+    total_sum = 0
+    
+    rounds = 5
+    round_num = 1
+    while round_num <= rounds:
+        start = round_num * 1000
+        end = start + 2000
+        
+        count = play_round(round_num, start, end)
+        sum_val = prime_sum_range(start, end)
+        
+        total_primes = total_primes + count
+        total_sum = total_sum + sum_val
+        
+        round_num = round_num + 1
+    
+    game_t1 = clock()
+    game_elapsed_ms = (game_t1 - game_t0) * 1000 / 1000
+    
+    print("")
+    print("==================================================")
+    print("GAME RESULTS")
+    print("==================================================")
+    print("Total rounds: ", rounds)
+    print("Total primes found: ", total_primes)
+    print("Total prime sum: ", total_sum)
+    print("Total game time: ", game_elapsed_ms, " ms")
+    print("Average round time: ", game_elapsed_ms / rounds, " ms")
+    
+    return 0

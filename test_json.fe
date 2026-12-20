@@ -1,0 +1,15 @@
+def test_json():
+    texto = '{"nome": "Joao", "idade": 30}'
+    resultado = json_parse(texto, 21)
+    print("JSON parseado:", resultado)
+    chaves = json_keys(resultado)
+    print("Chaves:", chaves)
+    valores = json_values(resultado)
+    print("Valores:", valores)
+    string = json_stringify(resultado)
+    print("Stringified:", string)
+    return 0
+
+def main():
+    test_json()
+    return 0

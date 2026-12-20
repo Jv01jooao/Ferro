@@ -17,6 +17,22 @@ Type *ty_float = &(Type){TY_FLOAT, 4, 4};
 Type *ty_double = &(Type){TY_DOUBLE, 8, 8};
 Type *ty_ldouble = &(Type){TY_LDOUBLE, 16, 16};
 
+// FERRO: New primitive types
+Type *ty_i8 = &(Type){TY_CHAR, 1, 1};
+Type *ty_i16 = &(Type){TY_SHORT, 2, 2};
+Type *ty_i32 = &(Type){TY_INT, 4, 4};
+Type *ty_i64 = &(Type){TY_LONG, 8, 8};
+
+Type *ty_u8 = &(Type){TY_CHAR, 1, 1, true};
+Type *ty_u16 = &(Type){TY_SHORT, 2, 2, true};
+Type *ty_u32 = &(Type){TY_INT, 4, 4, true};
+Type *ty_u64 = &(Type){TY_LONG, 8, 8, true};
+
+Type *ty_f32 = &(Type){TY_FLOAT, 4, 4};
+Type *ty_f64 = &(Type){TY_DOUBLE, 8, 8};
+
+Type *ty_never = &(Type){TY_NEVER, 0, 1};
+
 static Type *new_type(TypeKind kind, int size, int align) {
   Type *ty = calloc(1, sizeof(Type));
   ty->kind = kind;
@@ -83,6 +99,23 @@ bool is_compatible(Type *t1, Type *t2) {
       return false;
     return t1->array_len < 0 && t2->array_len < 0 &&
            t1->array_len == t2->array_len;
+  // FERRO: New type compatibility
+  case TY_REF:
+    return t1->is_mutable == t2->is_mutable && is_compatible(t1->base, t2->base);
+  case TY_SLICE:
+    return is_compatible(t1->base, t2->base);
+  case TY_BOX:
+    return is_compatible(t1->base, t2->base);
+  case TY_RESULT:
+    return is_compatible(t1->result_ok, t2->result_ok) &&
+           is_compatible(t1->result_err, t2->result_err);
+  case TY_OPTION:
+    return is_compatible(t1->option_inner, t2->option_inner);
+  case TY_NEVER:
+    return true;
+  case TY_TYPEPARAM:
+    return t1->type_param_name && t2->type_param_name &&
+           strcmp(t1->type_param_name, t2->type_param_name) == 0;
   }
   return false;
 }
@@ -131,6 +164,67 @@ Type *struct_type(void) {
   return new_type(TY_STRUCT, 0, 1);
 }
 
+// FERRO: New type constructors
+Type *ref_type(Type *base, bool is_mutable) {
+  Type *ty = new_type(TY_REF, 8, 8);
+  ty->base = base;
+  ty->is_mutable = is_mutable;
+  ty->is_unsigned = true;
+  return ty;
+}
+
+Type *slice_type(Type *base) {
+  Type *ty = new_type(TY_SLICE, 16, 8);
+  ty->base = base;
+  return ty;
+}
+
+Type *slice_of(Type *base) {
+  return slice_type(base);
+}
+
+Type *box_type(Type *base) {
+  // Box is a unique pointer (owned)
+  Type *ty = new_type(TY_BOX, 8, 8);
+  ty->base = base;
+  ty->is_unsigned = true;
+  return ty;
+}
+
+Type *result_type(Type *ok, Type *err) {
+  // Result<T, E> is a tagged union: { int tag; union { T ok; E err; } }
+  // For simplicity, we use size of larger + tag
+  int ok_size = ok ? ok->size : 0;
+  int err_size = err ? err->size : 0;
+  int size = (ok_size > err_size ? ok_size : err_size) + 8; // 8 for tag
+  size = align_to(size, 8);
+  
+  Type *ty = new_type(TY_RESULT, size, 8);
+  ty->result_ok = ok;
+  ty->result_err = err;
+  return ty;
+}
+
+Type *option_type(Type *inner) {
+  // Option<T> is a tagged union: { int tag; T value; }
+  int size = inner->size + 8; // 8 for tag
+  size = align_to(size, 8);
+  
+  Type *ty = new_type(TY_OPTION, size, 8);
+  ty->option_inner = inner;
+  return ty;
+}
+
+Type *type_param(char *name) {
+  Type *ty = new_type(TY_TYPEPARAM, 0, 1);
+  ty->type_param_name = name;
+  return ty;
+}
+
+Type *never_type(void) {
+  return ty_never;
+}
+
 static Type *get_common_type(Type *ty1, Type *ty2) {
   if (ty1->base)
     return pointer_to(ty1->base);
@@ -174,9 +268,10 @@ static void usual_arith_conv(Node **lhs, Node **rhs) {
 }
 
 void add_type(Node *node) {
-  if (!node || node->ty)
+  if (!node)
     return;
 
+  // Always process children first, even if node->ty is already set
   add_type(node->lhs);
   add_type(node->rhs);
   add_type(node->cond);
@@ -189,6 +284,10 @@ void add_type(Node *node) {
     add_type(n);
   for (Node *n = node->args; n; n = n->next)
     add_type(n);
+
+  // If type is already set (e.g., ND_ARRAYLIT set in parser), don't overwrite
+  if (node->ty)
+    return;
 
   switch (node->kind) {
   case ND_NUM:
@@ -222,6 +321,8 @@ void add_type(Node *node) {
   case ND_NE:
   case ND_LT:
   case ND_LE:
+  case ND_IN:
+  case ND_IS:
     usual_arith_conv(&node->lhs, &node->rhs);
     node->ty = ty_int;
     return;
@@ -302,6 +403,84 @@ void add_type(Node *node) {
     if (node->lhs->ty->kind != TY_PTR)
       error_tok(node->cas_addr->tok, "pointer expected");
     node->ty = node->lhs->ty->base;
+    return;
+  // FERRO: New AST node type handling
+  case ND_LET:
+    node->ty = node->lhs->ty;
+    return;
+  case ND_MUT:
+    node->ty = node->lhs->ty;
+    return;
+  case ND_REF:
+    node->ty = ref_type(node->lhs->ty, false);
+    return;
+  case ND_REF_MUT:
+    node->ty = ref_type(node->lhs->ty, true);
+    return;
+  case ND_DEREF_MUT:
+    if (!node->lhs->ty->base)
+      error_tok(node->tok, "invalid mutable dereference");
+    node->ty = node->lhs->ty->base;
+    return;
+  case ND_BOX_NEW:
+    node->ty = box_type(node->lhs->ty);
+    return;
+  case ND_BOX_FREE:
+    node->ty = ty_void;
+    return;
+  case ND_SLICE_NEW:
+    node->ty = slice_type(node->lhs->ty->base);
+    return;
+  case ND_SLICE_LEN:
+    node->ty = ty_u64; // usize
+    return;
+  case ND_SLICE_PTR:
+    node->ty = pointer_to(node->lhs->ty->base);
+    return;
+  case ND_SLICE_INDEX:
+    node->ty = node->lhs->ty->base;
+    return;
+  case ND_ARRAYLIT:
+    // Type already set in parser as slice_type(elem_ty)
+    return;
+  case ND_TRY:
+    // Result<T, E> -> T (propagates E)
+    if (node->lhs->ty->kind == TY_RESULT)
+      node->ty = node->lhs->ty->result_ok;
+    else if (node->lhs->ty->kind == TY_OPTION)
+      node->ty = node->lhs->ty->option_inner;
+    else
+      error_tok(node->tok, "try operator requires Result or Option type");
+    return;
+  case ND_RESULT_OK:
+    node->ty = result_type(node->lhs->ty, ty_void); // error type inferred later
+    return;
+  case ND_RESULT_ERR:
+    node->ty = result_type(ty_void, node->lhs->ty); // ok type inferred later
+    return;
+  case ND_OPTION_SOME:
+    node->ty = option_type(node->lhs->ty);
+    return;
+  case ND_OPTION_NONE:
+    // Type will be inferred from context
+    node->ty = option_type(ty_void);
+    return;
+  case ND_MATCH:
+    // Match expression type is the common type of all arms
+    if (node->match_arms) {
+      Node *arm = node->match_arms;
+      if (arm->kind == ND_MATCH_ARM && arm->rhs)
+        node->ty = arm->rhs->ty;
+    }
+    return;
+  case ND_DEFER:
+    node->ty = ty_void;
+    return;
+  case ND_UNSAFE:
+    node->ty = node->body ? node->body->ty : ty_void;
+    return;
+  case ND_LOOP:
+    node->ty = ty_never; // loops never return (unless break)
     return;
   }
 }

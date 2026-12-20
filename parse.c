@@ -89,6 +89,9 @@ static Obj *globals;
 
 static Scope *scope = &(Scope){};
 
+// True when parsing a .fe/.ferro file (Ferro MVP 1)
+static bool is_ferro_file = false;
+
 // Points to the function object the parser is currently parsing.
 static Obj *current_fn;
 
@@ -121,16 +124,25 @@ static Initializer *initializer(Token **rest, Token *tok, Type *ty, Type **new_t
 static Node *lvar_initializer(Token **rest, Token *tok, Obj *var);
 static void gvar_initializer(Token **rest, Token *tok, Obj *var);
 static Node *compound_stmt(Token **rest, Token *tok);
+static Node *compound_stmt_indent(Token **rest, Token *tok);
 static Node *stmt(Token **rest, Token *tok);
 static Node *expr_stmt(Token **rest, Token *tok);
 static Node *expr(Token **rest, Token *tok);
+static Token *parse_def(Token **rest, Token *tok);
+static Token *parse_fn(Token **rest, Token *tok);
+static Token *parse_cport(Token **rest, Token *tok);
+static Token *parse_global(Token **rest, Token *tok);
+static Token *parse_import(Token **rest, Token *tok);
+static Token *parse_from_import(Token **rest, Token *tok);
+static Token *parse_struct_indent(Token **rest, Token *tok);
+static Type *find_module_typedef(Token *tok, Token **next_tok);
 static int64_t eval(Node *node);
 static int64_t eval2(Node *node, char ***label);
 static int64_t eval_rval(Node *node, char ***label);
 static bool is_const_expr(Node *node);
 static Node *assign(Token **rest, Token *tok);
 static Node *logor(Token **rest, Token *tok);
-static double eval_double(Node *node);
+double eval_double(Node *node);
 static Node *conditional(Token **rest, Token *tok);
 static Node *logand(Token **rest, Token *tok);
 static Node *bitor(Token **rest, Token *tok);
@@ -144,9 +156,9 @@ static Node *new_add(Node *lhs, Node *rhs, Token *tok);
 static Node *new_sub(Node *lhs, Node *rhs, Token *tok);
 static Node *mul(Token **rest, Token *tok);
 static Node *cast(Token **rest, Token *tok);
-static Member *get_struct_member(Type *ty, Token *tok);
-static Type *struct_decl(Token **rest, Token *tok);
-static Type *union_decl(Token **rest, Token *tok);
+Member *get_struct_member(Type *ty, Token *tok);
+Type *struct_decl(Token **rest, Token *tok);
+Type *union_decl(Token **rest, Token *tok);
 static Node *postfix(Token **rest, Token *tok);
 static Node *funcall(Token **rest, Token *tok, Node *node);
 static Node *unary(Token **rest, Token *tok);
@@ -155,6 +167,11 @@ static Token *parse_typedef(Token *tok, Type *basety);
 static bool is_function(Token *tok);
 static Token *function(Token *tok, Type *basety, VarAttr *attr);
 static Token *global_variable(Token *tok, Type *basety, VarAttr *attr);
+static void create_param_lvars(Type *param);
+static void resolve_goto_labels(void);
+
+// Ferro MVP 1: parameter parsing
+static Type *ferro_func_params(Token **rest, Token *tok);
 
 static int align_down(int n, int align) {
   return align_to(n - align + 1, align);
@@ -229,7 +246,7 @@ static Node *new_ulong(long val, Token *tok) {
   return node;
 }
 
-static Node *new_var_node(Obj *var, Token *tok) {
+Node *new_var_node(Obj *var, Token *tok) {
   Node *node = new_node(ND_VAR, tok);
   node->var = var;
   return node;
@@ -307,7 +324,7 @@ static Obj *new_var(char *name, Type *ty) {
   return var;
 }
 
-static Obj *new_lvar(char *name, Type *ty) {
+Obj *new_lvar(char *name, Type *ty) {
   Obj *var = new_var(name, ty);
   var->is_local = true;
   var->next = locals;
@@ -395,6 +412,18 @@ static Type *declspec(Token **rest, Token *tok, VarAttr *attr) {
     OTHER    = 1 << 16,
     SIGNED   = 1 << 17,
     UNSIGNED = 1 << 18,
+    // Ferro MVP 1 fixed-width types
+    I8       = 1 << 19,
+    U8       = 1 << 20,
+    I16      = 1 << 21,
+    U16      = 1 << 22,
+    I32      = 1 << 23,
+    I64      = 1 << 24,
+    F32      = 1 << 25,
+    F64      = 1 << 26,
+    // Python-style aliases
+    STR      = 1 << 27,
+    PYBOOL   = 1 << 28,
   };
 
   Type *ty = ty_int;
@@ -457,10 +486,12 @@ static Type *declspec(Token **rest, Token *tok, VarAttr *attr) {
       continue;
     }
 
-    // Handle user-defined types.
+    // Handle user-defined types (including module.StructName in Ferro).
+    Token *mod_next = NULL;
+    Type *mod_ty = find_module_typedef(tok, &mod_next);
     Type *ty2 = find_typedef(tok);
     if (equal(tok, "struct") || equal(tok, "union") || equal(tok, "enum") ||
-        equal(tok, "typeof") || ty2) {
+        equal(tok, "typeof") || mod_ty || ty2) {
       if (counter)
         break;
 
@@ -472,6 +503,9 @@ static Type *declspec(Token **rest, Token *tok, VarAttr *attr) {
         ty = enum_specifier(&tok, tok->next);
       } else if (equal(tok, "typeof")) {
         ty = typeof_specifier(&tok, tok->next);
+      } else if (mod_ty) {
+        ty = mod_ty;
+        tok = mod_next;
       } else {
         ty = ty2;
         tok = tok->next;
@@ -502,6 +536,28 @@ static Type *declspec(Token **rest, Token *tok, VarAttr *attr) {
       counter |= SIGNED;
     else if (equal(tok, "unsigned"))
       counter |= UNSIGNED;
+    // Ferro MVP 1 fixed-width types
+    else if (equal(tok, "i8"))
+      counter += I8;
+    else if (equal(tok, "u8"))
+      counter += U8;
+    else if (equal(tok, "i16"))
+      counter += I16;
+    else if (equal(tok, "u16"))
+      counter += U16;
+    else if (equal(tok, "i32"))
+      counter += I32;
+    else if (equal(tok, "i64"))
+      counter += I64;
+    else if (equal(tok, "f32"))
+      counter += F32;
+    else if (equal(tok, "f64"))
+      counter += F64;
+    // Python-style aliases
+    else if (equal(tok, "str"))
+      counter += STR;
+    else if (equal(tok, "bool"))
+      counter += PYBOOL;
     else
       unreachable();
 
@@ -562,6 +618,38 @@ static Type *declspec(Token **rest, Token *tok, VarAttr *attr) {
       break;
     case LONG + DOUBLE:
       ty = ty_ldouble;
+      break;
+    // Ferro MVP 1 fixed-width types
+    case I8:
+      ty = ty_char;
+      break;
+    case U8:
+      ty = ty_uchar;
+      break;
+    case I16:
+      ty = ty_short;
+      break;
+    case U16:
+      ty = ty_ushort;
+      break;
+    case I32:
+      ty = ty_int;
+      break;
+    case I64:
+      ty = ty_long;
+      break;
+    case F32:
+      ty = ty_float;
+      break;
+    case F64:
+      ty = ty_double;
+      break;
+    // Python-style aliases
+    case STR:
+      ty = pointer_to(ty_char);
+      break;
+    case PYBOOL:
+      ty = ty_bool;
       break;
     default:
       error_tok(tok, "invalid type");
@@ -630,6 +718,50 @@ static Type *func_params(Token **rest, Token *tok, Type *ty) {
   ty->is_variadic = is_variadic;
   *rest = tok->next;
   return ty;
+}
+
+// ferro-func-params = (ident [":" type]? ("," ident [":" type]?)*)? ("," "...")? ")"
+static Type *ferro_func_params(Token **rest, Token *tok) {
+  Type head = {};
+  Type *cur = &head;
+  bool is_variadic = false;
+
+  while (!equal(tok, ")")) {
+    if (cur != &head) {
+      tok = skip(tok, ",");
+      // Handle variadic ... after comma
+      if (equal(tok, "...")) {
+        is_variadic = true;
+        tok = tok->next;
+        break;
+      }
+    }
+
+    if (tok->kind != TK_IDENT)
+      error_tok(tok, "expected parameter name");
+
+    Token *name_tok = tok; // Save the identifier token
+    tok = tok->next;
+
+    Type *ty = ty_int; // default type
+    if (equal(tok, ":")) {
+      tok = tok->next;
+      ty = typename(&tok, tok);
+    }
+
+    // Create parameter type
+    ty = copy_type(ty);
+    ty->name = name_tok;
+    ty->name_pos = name_tok;
+
+    cur = cur->next = ty;
+  }
+
+  Type *func_ty = func_type(ty_int); // default return type, may be overridden
+  func_ty->params = head.next;
+  func_ty->is_variadic = is_variadic;
+  *rest = tok->next; // skip ')'
+  return func_ty;
 }
 
 // array-dimensions = ("static" | "restrict")* const-expr? "]" type-suffix
@@ -1504,13 +1636,18 @@ static bool is_typename(Token *tok) {
       "const", "volatile", "auto", "register", "restrict", "__restrict",
       "__restrict__", "_Noreturn", "float", "double", "typeof", "inline",
       "_Thread_local", "__thread", "_Atomic",
+      // Ferro MVP 1 fixed-width integer/float types
+      "i8", "u8", "i16", "u16", "i32", "i64", "f32", "f64",
+      // Python-style aliases (int/float já são C built-in)
+      "str", "bool",
     };
 
     for (int i = 0; i < sizeof(kw) / sizeof(*kw); i++)
       hashmap_put(&map, kw[i], (void *)1);
   }
 
-  return hashmap_get2(&map, tok->loc, tok->len) || find_typedef(tok);
+  Token *dummy = NULL;
+  return hashmap_get2(&map, tok->loc, tok->len) || find_typedef(tok) || find_module_typedef(tok, &dummy);
 }
 
 // asm-stmt = "asm" ("volatile" | "inline")* "(" string-literal ")"
@@ -1545,24 +1682,352 @@ static Node *asm_stmt(Token **rest, Token *tok) {
 //      | "{" compound-stmt
 //      | expr-stmt
 static Node *stmt(Token **rest, Token *tok) {
-  if (equal(tok, "return")) {
-    Node *node = new_node(ND_RETURN, tok);
-    if (consume(rest, tok->next, ";"))
+  // Ferro MVP 1 statements (check these first when in Ferro mode)
+  if (is_ferro_file) {
+    // pass - no-op statement
+    if (tok->kind == TK_PASS) {
+      Node *node = new_node(ND_BLOCK, tok);
+      node->body = NULL;
+      *rest = tok->next;
       return node;
+    }
 
-    Node *exp = expr(&tok, tok->next);
-    *rest = skip(tok, ";");
+    // try [block] (except? [block]?) (finally block)?
+    if (tok->kind == TK_TRY) {
+      Node *node = new_node(ND_TRY, tok);
+      tok = tok->next;
+      node->try_body = compound_stmt(&tok, tok);
+      if (tok->kind == TK_EXCEPT) {
+        node->has_except = true;
+        tok = tok->next;
+        node->except_body = compound_stmt(&tok, tok);
+      }
+      if (tok->kind == TK_FINALLY) {
+        node->has_finally = true;
+        tok = tok->next;
+        node->finally_body = compound_stmt(&tok, tok);
+      }
+      *rest = tok;
+      return node;
+    }
 
-    add_type(exp);
-    Type *ty = current_fn->ty->return_ty;
-    if (ty->kind != TY_STRUCT && ty->kind != TY_UNION)
-      exp = new_cast(exp, current_fn->ty->return_ty);
+    // return [expr] (no semicolon, NEWLINE or '}' terminates)
+    if (tok->kind == TK_RETURN) {
+      Node *node = new_node(ND_RETURN, tok);
+      tok = tok->next;
+      // In brace-style fn functions, statements can end with '}' or ';'
+      bool is_stmt_end = (tok->kind == TK_NEWLINE || tok->kind == TK_EOF || tok->kind == TK_DEDENT ||
+                          (tok->kind == TK_PUNCT && (equal(tok, "}") || equal(tok, ";"))));
+      if (!is_stmt_end) {
+        Node *exp = expr(&tok, tok);
+        add_type(exp);
+        Type *ty = current_fn->ty->return_ty;
+        if (ty->kind != TY_STRUCT && ty->kind != TY_UNION)
+          exp = new_cast(exp, current_fn->ty->return_ty);
+        node->lhs = exp;
+      }
+      *rest = tok;
+      return node;
+    }
 
-    node->lhs = exp;
-    return node;
+    // print [expr (, expr)*] - supports both print(args) and print args (Python-like)
+    if (tok->kind == TK_PRINT) {
+      Node *node = new_node(ND_PRINT, tok);
+      tok = tok->next;
+      
+      bool has_parens = equal(tok, "(");
+      if (has_parens)
+        tok = tok->next;
+      
+      Node head = {};
+      Node *cur = &head;
+      
+      // Parse arguments until end of statement
+      while (tok->kind != TK_NEWLINE && tok->kind != TK_EOF && tok->kind != TK_DEDENT &&
+             !(has_parens && equal(tok, ")"))) {
+        // Use assign() instead of expr() to avoid comma operator
+        Node *arg = assign(&tok, tok);
+        cur = cur->next = arg;
+        if (equal(tok, ",")) {
+          tok = tok->next;
+        }
+      }
+      
+      if (has_parens && equal(tok, ")"))
+        tok = tok->next;
+      
+      node->args = head.next;
+      *rest = tok;
+      return node;
+    }
+
+    // if/elif/else (no parentheses, colon + INDENT)
+    if (tok->kind == TK_IF || tok->kind == TK_ELIF) {
+      Node *node = new_node(ND_IF, tok);
+      tok = tok->next;
+      node->cond = expr(&tok, tok);
+      tok = skip(tok, ":"); // skip ':'
+      node->then = compound_stmt_indent(&tok, tok);
+      
+      // Handle elif/else chain
+      Node *current = node;
+      while (tok->kind == TK_ELIF || tok->kind == TK_ELSE) {
+        if (tok->kind == TK_ELIF) {
+          Node *elif_node = new_node(ND_IF, tok);
+          tok = tok->next;
+          elif_node->cond = expr(&tok, tok);
+          tok = skip(tok, ":");
+          elif_node->then = compound_stmt_indent(&tok, tok);
+          current->els = elif_node;
+          current = elif_node;
+        } else { // TK_ELSE
+          tok = tok->next;
+          tok = skip(tok, ":");
+          current->els = compound_stmt_indent(&tok, tok);
+          break;
+        }
+      }
+      *rest = tok;
+      return node;
+    }
+
+    // while (no parentheses, colon + INDENT)
+    if (tok->kind == TK_WHILE) {
+      Node *node = new_node(ND_FOR, tok); // reuse ND_FOR for while
+      tok = tok->next;
+      node->cond = expr(&tok, tok);
+      tok = skip(tok, ":");
+      
+      char *brk = brk_label;
+      char *cont = cont_label;
+      brk_label = node->brk_label = new_unique_name();
+      cont_label = node->cont_label = new_unique_name();
+      
+      node->then = compound_stmt_indent(&tok, tok);
+      
+      brk_label = brk;
+      cont_label = cont;
+      *rest = tok;
+      return node;
+    }
+
+    // for ... in ... (Python-style: for x in range(...) :)
+    // Also supports: for x in iterable:
+    if (is_ferro_file && tok->kind == TK_FOR) {
+      Token *start_tok = tok;
+      tok = tok->next;
+      
+      // Parse: for ident in expr :
+      if (tok->kind != TK_IDENT)
+        error_tok(tok, "expected loop variable name after 'for'");
+      
+      char *var_name = get_ident(tok);
+      Token *var_tok = tok;
+      tok = tok->next;
+      
+      // Check for 'in' keyword
+      if (!is_ferro_file || tok->kind != TK_IN)
+        error_tok(tok, "expected 'in' after loop variable");
+      tok = tok->next;
+      
+      // Check for range(...) syntax directly
+      // range(stop) or range(start, stop) or range(start, stop, step)
+      if (!is_ferro_file || (tok->kind != TK_IDENT && tok->kind != TK_RANGE) || !equal(tok, "range")) {
+        error_tok(tok, "for loop only supports range() for now");
+      }
+      tok = tok->next; // skip "range"
+      tok = skip(tok, "(");
+      
+      Node *start_node = NULL;
+      Node *stop_node = NULL;
+      Node *step_node = NULL;
+      
+      // Parse range arguments
+      if (!equal(tok, ")")) {
+        // First argument - could be stop (if only one) or start
+        Node *first_arg = assign(&tok, tok);
+        add_type(first_arg);
+        
+        if (equal(tok, ",")) {
+          tok = tok->next;
+          // Second argument - this is stop
+          Node *second_arg = assign(&tok, tok);
+          add_type(second_arg);
+          
+          if (equal(tok, ",")) {
+            tok = tok->next;
+            // Third argument - step
+            Node *third_arg = assign(&tok, tok);
+            add_type(third_arg);
+            
+            start_node = first_arg;
+            stop_node = second_arg;
+            step_node = third_arg;
+          } else {
+            // Only two arguments: start, stop
+            start_node = first_arg;
+            stop_node = second_arg;
+          }
+        } else {
+          // Only one argument: stop
+          stop_node = first_arg;
+        }
+      }
+      
+      tok = skip(tok, ")");
+      tok = skip(tok, ":");
+      
+      // Create the for loop node
+      Node *node = new_node(ND_FOR, start_tok);
+
+      // Create loop variable
+      enter_scope();
+      Type *loop_var_ty = ty_long;
+      Obj *loop_var = new_lvar(var_name, loop_var_ty);
+      Node *loop_var_node = new_var_node(loop_var, var_tok);
+
+      // Initialize loop variable (wrap in ND_EXPR_STMT for gen_stmt)
+      Node *init_expr;
+      if (start_node) {
+        init_expr = new_binary(ND_ASSIGN, loop_var_node, start_node, var_tok);
+      } else {
+        init_expr = new_binary(ND_ASSIGN, loop_var_node, new_num(0, var_tok), var_tok);
+      }
+      node->init = new_unary(ND_EXPR_STMT, init_expr, var_tok);
+
+      // Condition: loop_var < stop
+      if (!stop_node) {
+        error_tok(start_tok, "range() requires at least stop argument");
+      }
+      Node *cond = new_binary(ND_LT, loop_var_node, stop_node, var_tok);
+      node->cond = cond;
+
+      // Increment (expression, not statement - gen_expr is called for inc)
+      if (step_node) {
+        node->inc = new_binary(ND_ASSIGN, loop_var_node,
+                              new_binary(ND_ADD, loop_var_node, step_node, var_tok), var_tok);
+      } else {
+        node->inc = new_binary(ND_ASSIGN, loop_var_node,
+                              new_binary(ND_ADD, loop_var_node, new_num(1, var_tok), var_tok), var_tok);
+      }
+
+      // Body
+      char *brk = brk_label;
+      char *cont = cont_label;
+      brk_label = node->brk_label = new_unique_name();
+      cont_label = node->cont_label = new_unique_name();
+
+      node->then = compound_stmt_indent(&tok, tok);
+
+      brk_label = brk;
+      cont_label = cont;
+      leave_scope();
+
+      *rest = tok;
+      return node;
+    }
+
+    // break statement
+    if (is_ferro_file && tok->kind == TK_BREAK) {
+      if (!brk_label)
+        error_tok(tok, "stray break");
+      Node *node = new_node(ND_GOTO, tok);
+      node->unique_label = brk_label;
+      tok = tok->next;
+      // Statement terminator
+      if (tok->kind == TK_NEWLINE || tok->kind == TK_EOF || tok->kind == TK_DEDENT ||
+          equal(tok, ";") || equal(tok, "}")) {
+        *rest = tok;
+        return node;
+      }
+      error_tok(tok, "expected statement terminator after 'break'");
+    }
+
+    // continue statement
+    if (is_ferro_file && tok->kind == TK_CONTINUE) {
+      if (!cont_label)
+        error_tok(tok, "stray continue");
+      Node *node = new_node(ND_GOTO, tok);
+      node->unique_label = cont_label;
+      tok = tok->next;
+      // Statement terminator
+      if (tok->kind == TK_NEWLINE || tok->kind == TK_EOF || tok->kind == TK_DEDENT ||
+          equal(tok, ";") || equal(tok, "}")) {
+        *rest = tok;
+        return node;
+      }
+      error_tok(tok, "expected statement terminator after 'continue'");
+    }
+
+    // Ferro MVP 1: typed variable annotation x: type = expr
+    if (tok->kind == TK_IDENT && equal(tok->next, ":")) {
+      Token *name_tok = tok;
+      char *name = get_ident(tok);
+      tok = tok->next->next; // skip "ident :"
+      Type *ty = typename(&tok, tok);
+
+      // Check if already declared in current scope
+      VarScope *sc = find_var(name_tok);
+      if (sc)
+        error_tok(name_tok, "variable '%s' already declared", name);
+
+      // Type annotation `x: type = expr` (Ferro MVP 1)
+      // O tipo já foi lido em `ty = typename(&tok, tok)` acima.
+      // Se não houver inicializador, usar zero-init para tipos complexos.
+      // new_lvar espera (char* nome, Type* tipo)
+
+      Obj *var = new_lvar(get_ident(name_tok), ty); // usa o nome da variável
+      var->is_implicit = true; // mark as implicitly typed
+      Node *var_node = new_var_node(var, name_tok);
+
+      if (equal(tok, "=")) {
+        tok = tok->next;
+        Node *rhs = assign(&tok, tok);
+        rhs = new_cast(rhs, ty);
+        Node *assign_node = new_binary(ND_ASSIGN, var_node, rhs, name_tok);
+
+        // Statement terminator
+        if (tok->kind == TK_NEWLINE || tok->kind == TK_EOF || tok->kind == TK_DEDENT ||
+            equal(tok, ";") || equal(tok, "}")) {
+          *rest = tok;
+          return new_unary(ND_EXPR_STMT, assign_node, name_tok);
+        }
+        error_tok(tok, "expected statement terminator");
+      }
+
+      // x: type (no initializer) — zero-init
+      Node *init_node;
+      if (ty->kind == TY_ARRAY || ty->kind == TY_STRUCT || ty->kind == TY_UNION) {
+        // Arrays and structs/unions need ND_MEMZERO (can't assign scalar 0)
+        init_node = new_node(ND_MEMZERO, name_tok);
+        init_node->var = var;
+        init_node->ty = ty;
+      } else {
+        // Scalar types: assign 0
+        Node *zero = new_num(0, name_tok);
+        zero->ty = ty;
+        init_node = new_binary(ND_ASSIGN, var_node, zero, name_tok);
+      }
+      *rest = tok;
+      return new_unary(ND_EXPR_STMT, init_node, name_tok);
+    }
+
+    // Ferro MVP 1: expression statement (assignment, function call, etc.)
+    // Terminated by newline, ';', '}', EOF, or DEDENT
+    // This must be last in the Ferro section to catch all remaining expressions
+    Node *exp = expr(&tok, tok);
+    if (tok->kind == TK_NEWLINE || tok->kind == TK_EOF || tok->kind == TK_DEDENT ||
+        equal(tok, ";") || equal(tok, "}")) {
+      *rest = tok;
+      return new_unary(ND_EXPR_STMT, exp, exp->tok);
+    }
+    // If not terminated by a valid token, fall through to C-style
+    *rest = tok;
+    return new_unary(ND_EXPR_STMT, exp, exp->tok);
   }
 
-  if (equal(tok, "if")) {
+  // C-style return
+  if (equal(tok, "return")) {
     Node *node = new_node(ND_IF, tok);
     tok = skip(tok->next, "(");
     node->cond = expr(&tok, tok);
@@ -1768,6 +2233,11 @@ static Node *compound_stmt(Token **rest, Token *tok) {
   enter_scope();
 
   while (!equal(tok, "}")) {
+    // Skip newlines in Ferro mode
+    if (is_ferro_file && tok->kind == TK_NEWLINE) {
+      tok = tok->next;
+      continue;
+    }
     if (is_typename(tok) && !equal(tok->next, ":")) {
       VarAttr attr = {};
       Type *basety = declspec(&tok, tok, &attr);
@@ -1790,6 +2260,10 @@ static Node *compound_stmt(Token **rest, Token *tok) {
       cur = cur->next = declaration(&tok, tok, basety, &attr);
     } else {
       cur = cur->next = stmt(&tok, tok);
+      // In Ferro mode, allow optional ';' after statements (for fn { } blocks)
+      if (is_ferro_file)
+        while (equal(tok, ";"))
+          tok = tok->next;
     }
     add_type(cur);
   }
@@ -1799,6 +2273,632 @@ static Node *compound_stmt(Token **rest, Token *tok) {
   node->body = head.next;
   *rest = tok->next;
   return node;
+}
+
+// compound-stmt-indent = (NEWLINE? stmt)* (DEDENT | EOF)
+// For Ferro MVP 1: indentation-based blocks
+static Node *compound_stmt_indent(Token **rest, Token *tok) {
+  Node *node = new_node(ND_BLOCK, tok);
+  Node head = {};
+  Node *cur = &head;
+
+  enter_scope();
+
+  // Consume optional leading newlines
+  while (equal(tok, "\n") || tok->kind == TK_NEWLINE)
+    tok = tok->next;
+
+  // Consume INDENT token (required for indented blocks)
+  if (tok->kind == TK_INDENT) {
+    tok = tok->next;
+  } else {
+    error_tok(tok, "expected INDENT");
+  }
+
+  while (tok->kind != TK_EOF && tok->kind != TK_DEDENT) {
+    if (tok->kind == TK_NEWLINE) {
+      tok = tok->next;
+      continue;
+    }
+
+    cur = cur->next = stmt(&tok, tok);
+    add_type(cur);
+
+    // Consume optional ';' after statement (for compatibility)
+    while (equal(tok, ";"))
+      tok = tok->next;
+
+    // Consume trailing newlines
+    while (equal(tok, "\n") || tok->kind == TK_NEWLINE)
+      tok = tok->next;
+  }
+
+  // Consume DEDENT token
+  if (tok->kind == TK_DEDENT) {
+    tok = tok->next;
+  } else {
+    error_tok(tok, "expected DEDENT");
+  }
+
+  leave_scope();
+
+  node->body = head.next;
+  *rest = tok;
+  return node;
+}
+
+// Parse indented struct members: struct Name: INDENT members DEDENT
+static void struct_members_indent(Token **rest, Token *tok, Type *ty) {
+  Member head = {};
+  Member *cur = &head;
+  int idx = 0;
+
+  while (equal(tok, "\n") || tok->kind == TK_NEWLINE)
+    tok = tok->next;
+
+  if (tok->kind != TK_INDENT)
+    error_tok(tok, "expected INDENT after struct name");
+  tok = tok->next;
+
+  while (tok->kind != TK_EOF && tok->kind != TK_DEDENT) {
+    if (tok->kind == TK_NEWLINE) {
+      tok = tok->next;
+      continue;
+    }
+
+    if (tok->kind != TK_IDENT)
+      error_tok(tok, "expected member name");
+
+    Token *name_tok = tok;
+    tok = tok->next;
+    tok = skip(tok, ":");
+
+    Type *mem_ty = typename(&tok, tok);
+
+    Member *mem = calloc(1, sizeof(Member));
+    mem->ty = mem_ty;
+    mem->name = name_tok;
+    mem->idx = idx++;
+    mem->align = mem_ty->align ? mem_ty->align : 1;
+
+    cur = cur->next = mem;
+
+    while (equal(tok, ";"))
+      tok = tok->next;
+    while (equal(tok, "\n") || tok->kind == TK_NEWLINE)
+      tok = tok->next;
+  }
+
+  if (tok->kind != TK_DEDENT)
+    error_tok(tok, "expected DEDENT");
+  tok = tok->next;
+
+  *rest = tok;
+  ty->members = head.next;
+}
+
+// Parse indented struct declaration: "struct" ident ":" NEWLINE INDENT members DEDENT
+// Falls back to C-style struct_decl if "{" follows instead of ":".
+static Token *parse_struct_indent(Token **rest, Token *tok) {
+  Token *start = tok;
+  tok = skip(tok, "struct");
+
+  if (tok->kind != TK_IDENT)
+    error_tok(tok, "expected struct name");
+
+  char *name = get_ident(tok);
+  Token *name_tok = tok;
+  tok = tok->next;
+
+  if (equal(tok, "{")) {
+    Type *ty = struct_decl(&tok, start->next);
+    while (equal(tok, ";"))
+      tok = tok->next;
+    push_scope(name)->type_def = ty;
+    *rest = tok;
+    return tok;
+  }
+
+  tok = skip(tok, ":");
+
+  Type *ty = struct_type();
+  ty->kind = TY_STRUCT;
+  push_tag_scope(name_tok, ty);
+  push_scope(name)->type_def = ty;
+
+  struct_members_indent(&tok, tok, ty);
+
+  int bits = 0;
+  for (Member *mem = ty->members; mem; mem = mem->next) {
+    if (!ty->is_packed)
+      bits = align_to(bits, mem->align * 8);
+    mem->offset = bits / 8;
+    bits += mem->ty->size * 8;
+    if (!ty->is_packed && ty->align < mem->align)
+      ty->align = mem->align;
+  }
+  if (ty->align == 0)
+    ty->align = 1;
+  ty->size = align_to(bits, ty->align * 8) / 8;
+
+  *rest = tok;
+  return tok;
+}
+
+// parse_def = "def" ident "(" [param ("," param)*] ")" ("->" type)? ":" compound_stmt_indent
+// param = ident [":" type]
+static Token *parse_def(Token **rest, Token *tok) {
+  tok = skip(tok, "def");
+  
+  if (tok->kind != TK_IDENT)
+    error_tok(tok, "expected function name");
+  
+  char *name = get_ident(tok);
+  tok = tok->next;
+  
+  tok = skip(tok, "(");
+  
+  // Parse parameters (Ferro style: ident [":" type]?)
+  Type *func_ty = ferro_func_params(&tok, tok);
+
+  // Optional Python/Ferro return type annotation: -> type
+  if (equal(tok, "->")) {
+    tok = tok->next;
+    func_ty->return_ty = typename(&tok, tok);
+  }
+  
+  tok = skip(tok, ":");
+  
+  // Create function object
+  Obj *fn = new_gvar(name, func_ty);
+  fn->is_function = true;
+  fn->is_definition = true;
+  fn->is_static = false;
+  
+  current_fn = fn;
+  locals = NULL;
+  enter_scope();
+  create_param_lvars(func_ty->params);
+  
+  // Handle struct/union return value
+  Type *rty = func_ty->return_ty;
+  if ((rty->kind == TY_STRUCT || rty->kind == TY_UNION) && rty->size > 16)
+    new_lvar("", pointer_to(rty));
+  
+  fn->params = locals;
+  
+  if (func_ty->is_variadic)
+    fn->va_area = new_lvar("__va_area__", array_of(ty_char, 136));
+  fn->alloca_bottom = new_lvar("__alloca_size__", pointer_to(ty_char));
+  
+  // Parse body using indentation-based block
+  fn->body = compound_stmt_indent(&tok, tok);
+  fn->locals = locals;
+  leave_scope();
+  resolve_goto_labels();
+  
+  *rest = tok;
+  return tok;
+}
+
+// parse_fn = "fn" ident "(" [param ("," param)*] ")" ("->" type)? "{" compound-stmt
+static Token *parse_fn(Token **rest, Token *tok) {
+  tok = skip(tok, "fn");
+  
+  if (tok->kind != TK_IDENT)
+    error_tok(tok, "expected function name");
+  
+  char *name = get_ident(tok);
+  tok = tok->next;
+  
+  tok = skip(tok, "(");
+  
+  // Parse parameters (Ferro style: ident [":" type]?)
+  Type *func_ty = ferro_func_params(&tok, tok);
+  
+  // Optional return type with "->"
+  if (equal(tok, "->")) {
+    tok = tok->next;
+    Type *rty = typename(&tok, tok);
+    func_ty->return_ty = rty;
+  } else {
+    func_ty->return_ty = ty_int; // default to int
+  }
+  
+  tok = skip(tok, "{");
+  
+  // Create function object
+  Obj *fn = new_gvar(name, func_ty);
+  fn->is_function = true;
+  fn->is_definition = true;
+  fn->is_static = false;
+  
+  current_fn = fn;
+  locals = NULL;
+  enter_scope();
+  create_param_lvars(func_ty->params);
+  
+  // Handle struct/union return value
+  Type *rty = func_ty->return_ty;
+  if ((rty->kind == TY_STRUCT || rty->kind == TY_UNION) && rty->size > 16)
+    new_lvar("", pointer_to(rty));
+  
+  fn->params = locals;
+  
+  if (func_ty->is_variadic)
+    fn->va_area = new_lvar("__va_area__", array_of(ty_char, 136));
+  fn->alloca_bottom = new_lvar("__alloca_size__", pointer_to(ty_char));
+  
+  // Parse body using C-style compound statement (braces)
+  fn->body = compound_stmt(&tok, tok);
+  fn->locals = locals;
+  leave_scope();
+  resolve_goto_labels();
+  
+  *rest = tok;
+  return tok;
+}
+
+// parse_cport = "cport" ident "(" [param ("," param)*] ")" [":" type]? NEWLINE
+static Token *parse_cport(Token **rest, Token *tok) {
+  tok = skip(tok, "cport");
+  
+  if (tok->kind != TK_IDENT)
+    error_tok(tok, "expected function name");
+  
+  char *name = get_ident(tok);
+  tok = tok->next;
+  
+  tok = skip(tok, "(");
+  
+  // Parse parameters (Ferro style: ident [":" type]?)
+  Type *func_ty = ferro_func_params(&tok, tok);
+  
+  // tok is already after ')'
+  
+  // Optional return type
+  if (equal(tok, ":")) {
+    tok = tok->next;
+    Type *rty = typename(&tok, tok);
+    func_ty->return_ty = rty;
+  } else {
+    func_ty->return_ty = ty_int; // default to int
+  }
+  
+  // Create extern function object
+  Obj *fn = new_gvar(name, func_ty);
+  fn->is_function = true;
+  fn->is_definition = false; // extern, no body
+  fn->is_static = false;
+  
+  *rest = tok;
+  return tok;
+}
+
+// parse_global = "global" ident [":" type]? ("=" expr)? NEWLINE
+static Token *parse_global(Token **rest, Token *tok) {
+  tok = skip(tok, "global");
+
+  if (tok->kind != TK_IDENT)
+    error_tok(tok, "expected variable name");
+
+  char *name = get_ident(tok);
+  tok = tok->next;
+
+  Type *ty = NULL;
+
+  if (equal(tok, ":")) {
+    tok = tok->next;
+    ty = typename(&tok, tok);
+  }
+
+  Node *init_expr = NULL;
+  if (equal(tok, "=")) {
+    tok = tok->next;
+    init_expr = assign(&tok, tok);
+    add_type(init_expr);
+    if (!ty)
+      ty = init_expr->ty;
+  }
+
+  if (!ty)
+    ty = ty_int;
+
+  // Create global variable
+  Obj *var = new_gvar(name, ty);
+  var->is_definition = true;
+  var->is_static = true;
+
+  if (init_expr) {
+    Initializer *init = new_initializer(ty, false);
+    init->expr = new_cast(init_expr, ty);
+    char *buf = calloc(ty->size, 1);
+    Relocation head = {};
+    write_gvar_data(&head, init, ty, buf, 0);
+    var->init_data = buf;
+    var->rel = head.next;
+  }
+
+  *rest = tok;
+  return tok;
+}
+
+// ========================================================================
+// Module System (Ferro MVP 2)
+// ========================================================================
+
+// Module cache: maps module name to parsed Obj list
+static HashMap module_cache = {};
+static HashMap module_scopes = {};
+
+static void init_module_cache(void) {
+  if (module_cache.capacity == 0) {
+    module_cache.buckets = calloc(16, sizeof(HashEntry));
+    module_cache.capacity = 16;
+  }
+  if (module_scopes.capacity == 0) {
+    module_scopes.buckets = calloc(16, sizeof(HashEntry));
+    module_scopes.capacity = 16;
+  }
+}
+
+// Look up `mod.TypeName` typedef in imported module scope (Ferro only)
+static Type *find_module_typedef(Token *tok, Token **next_tok) {
+  if (!is_ferro_file || tok->kind != TK_IDENT || !equal(tok->next, ".") ||
+      !tok->next->next || tok->next->next->kind != TK_IDENT)
+    return NULL;
+
+  VarScope *sc = find_var(tok);
+  if (!sc || !sc->var || !sc->var->module_name)
+    return NULL;
+
+  Scope *mod_sc = hashmap_get(&module_scopes, sc->var->module_name);
+  if (!mod_sc)
+    return NULL;
+
+  Token *type_tok = tok->next->next;
+  VarScope *vs = hashmap_get2(&mod_sc->vars, type_tok->loc, type_tok->len);
+  if (!vs || !vs->type_def)
+    return NULL;
+
+  if (next_tok)
+    *next_tok = type_tok->next;
+  return vs->type_def;
+}
+
+// Find module file in search paths
+static char *find_module_file(char *module_name) {
+  // Convert "numpy.linalg" to "numpy/linalg.fe"
+  char *path = module_name;
+  for (char *p = path; *p; p++)
+    if (*p == '.')
+      *p = '/';
+  
+  // Try as file (relative to current dir)
+  char *file_path = format("%s.fe", path);
+  if (file_exists(file_path))
+    return file_path;
+  
+  // Try as package (relative to current dir)
+  char *pkg_path = format("%s/__init__.fe", path);
+  if (file_exists(pkg_path))
+    return pkg_path;
+  
+  // Try in module paths (standard library)
+  for (int i = 0; i < module_paths.len; i++) {
+    char *mp = format("%s/%s.fe", module_paths.data[i], path);
+    if (file_exists(mp))
+      return mp;
+    mp = format("%s/%s/__init__.fe", module_paths.data[i], path);
+    if (file_exists(mp))
+      return mp;
+  }
+  
+  // Try in include paths (for standard library)
+  char *include_path = search_include_paths(format("%s.fe", path));
+  if (include_path)
+    return include_path;
+  
+  include_path = search_include_paths(format("%s/__init__.fe", path));
+  if (include_path)
+    return include_path;
+  
+  return NULL;
+}
+
+// Load and parse a module file
+static Obj *load_module(char *module_name) {
+  init_module_cache();
+  
+  // Check cache first
+  Obj *cached = hashmap_get(&module_cache, module_name);
+  if (cached)
+    return cached;
+  
+  char *path = find_module_file(module_name);
+  if (!path) {
+    error("Module not found: %s", module_name);
+  }
+  
+  Token *tok = tokenize_file(path);
+  if (!tok)
+    error("Failed to tokenize module: %s", path);
+  
+  tok = preprocess(tok);
+  
+  // Save parser state
+  Obj *saved_globals = globals;
+  Scope *saved_scope = scope;
+  Obj *saved_fn = current_fn;
+  Obj *saved_locals = locals;
+  Node *saved_gotos = gotos;
+  Node *saved_labels = labels;
+  bool saved_is_ferro = is_ferro_file;
+  
+  // Parse module in fresh state
+  globals = NULL;
+  scope = NULL;
+  current_fn = NULL;
+  locals = NULL;
+  gotos = NULL;
+  labels = NULL;
+  enter_scope();
+  
+  Obj *module_globals = parse(tok);
+  
+  // Save module's own globals for cache (unmangled names for lookup)
+  // Also mangle names for assembly output and mark public/private
+  for (Obj *o = module_globals; o; o = o->next) {
+    if (o->name) {
+      o->orig_name = o->name;
+      // Python convention: names starting with _ are private
+      o->is_public = !(o->name[0] == '_');
+      // Don't mangle cport (extern C) functions - they should keep their C names
+      if (!(o->is_function && !o->is_definition)) {
+        // Mangle: module_name + "__" + original_name
+        o->name = format("%s__%s", module_name, o->name);
+      }
+    }
+  }
+  
+  // Cache the module's OWN globals list for member lookup and its file-level scope for types
+  hashmap_put(&module_cache, module_name, module_globals);
+  hashmap_put(&module_scopes, module_name, scope);
+  
+  // Merge module globals into outer globals list
+  if (saved_globals) {
+    Obj *tail = saved_globals;
+    while (tail->next)
+      tail = tail->next;
+    tail->next = module_globals;
+    module_globals = saved_globals;
+  }
+  
+  // Restore parser state
+  globals = module_globals;
+  scope = saved_scope;
+  current_fn = saved_fn;
+  locals = saved_locals;
+  gotos = saved_gotos;
+  labels = saved_labels;
+  is_ferro_file = saved_is_ferro;
+  
+  return module_globals;
+}
+
+// Create module namespace object (not emitted, only for scope lookup)
+static Obj *create_module_obj(char *name, char *module_name) {
+  Type *ty = struct_type(); // Anonymous struct for namespace
+  Obj *mod = new_gvar(name, ty);
+  mod->is_static = true;
+  mod->is_definition = false; // Don't emit in .data/.bss
+  mod->module_name = module_name;
+  mod->is_public = false;
+  return mod;
+}
+
+// parse_import = "import" ident ("as" ident)? ("," ident ("as" ident)?)* NEWLINE
+static Token *parse_import(Token **rest, Token *tok) {
+  tok = skip(tok, "import");
+  
+  while (true) {
+    if (tok->kind != TK_IDENT)
+      error_tok(tok, "expected module name after 'import'");
+    
+    char *module_name = get_ident(tok);
+    tok = tok->next;
+    
+    char *alias = NULL;
+    if (equal(tok, "as")) {
+      tok = tok->next;
+      if (tok->kind != TK_IDENT)
+        error_tok(tok, "expected alias name after 'as'");
+      alias = get_ident(tok);
+      tok = tok->next;
+    }
+    
+    // Load the module
+    load_module(module_name);
+    
+    // Create module namespace variable in current scope
+    char *var_name = alias ? alias : module_name;
+    create_module_obj(var_name, module_name);
+    // Register in current scope (create_module_obj already pushed via new_gvar)
+    // The var is already in scope from new_gvar, but we need to update it
+    // since the first push_scope used the mangled name
+    // Actually new_gvar pushes scope with the name, so mod_obj is already there
+    
+    if (!equal(tok, ","))
+      break;
+    tok = tok->next;
+  }
+  
+  *rest = tok;
+  return tok;
+}
+
+// parse_from_import = "from" ident "import" ident ("as" ident)? ("," ident ("as" ident)?)* NEWLINE
+static Token *parse_from_import(Token **rest, Token *tok) {
+  tok = skip(tok, "from");
+  
+  if (tok->kind != TK_IDENT)
+    error_tok(tok, "expected module name after 'from'");
+  
+  char *module_name = get_ident(tok);
+  tok = tok->next;
+  
+  tok = skip(tok, "import");
+  
+  // Load the module first
+  Obj *module = load_module(module_name);
+  
+  while (true) {
+    if (tok->kind != TK_IDENT)
+      error_tok(tok, "expected name to import");
+    
+    char *import_name = get_ident(tok);
+    tok = tok->next;
+    
+    char *alias = NULL;
+    if (equal(tok, "as")) {
+      tok = tok->next;
+      if (tok->kind != TK_IDENT)
+        error_tok(tok, "expected alias name after 'as'");
+      alias = get_ident(tok);
+      tok = tok->next;
+    }
+    
+    // Look up the symbol in the loaded module (by original name)
+    Obj *sym = NULL;
+    for (Obj *o = module; o; o = o->next) {
+      if (o->orig_name && strcmp(o->orig_name, import_name) == 0) {
+        sym = o;
+        break;
+      }
+    }
+
+    char *var_name = alias ? alias : import_name;
+    if (sym) {
+      push_scope(var_name)->var = sym;
+    } else {
+      // Check if it is a type (struct/typedef) exported by the module
+      Scope *mod_sc = hashmap_get(&module_scopes, module_name);
+      VarScope *vs = mod_sc ? hashmap_get(&mod_sc->vars, import_name) : NULL;
+      if (vs && vs->type_def && import_name[0] != '_') {
+        push_scope(var_name)->type_def = vs->type_def;
+        hashmap_put(&scope->tags, var_name, vs->type_def);
+      } else {
+        error_tok(tok, "cannot import name '%s' from module '%s'", import_name, module_name);
+      }
+    }
+    
+    if (!equal(tok, ","))
+      break;
+    tok = tok->next;
+  }
+  
+  *rest = tok;
+  return tok;
 }
 
 // expr-stmt = expr? ";"
@@ -1989,7 +3089,7 @@ int64_t const_expr(Token **rest, Token *tok) {
   return eval(node);
 }
 
-static double eval_double(Node *node) {
+double eval_double(Node *node) {
   add_type(node);
 
   if (is_integer(node->ty)) {
@@ -2142,11 +3242,55 @@ static Node *to_assign(Node *binary) {
 // assign    = conditional (assign-op assign)?
 // assign-op = "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^="
 //           | "<<=" | ">>="
-static Node *assign(Token **rest, Token *tok) {
-  Node *node = conditional(&tok, tok);
+// parse_assignable_expr: parse an expression that can be on the left side of assignment
+// For Ferro MVP 1: allow implicit variable declaration (undeclared identifier followed by =)
+static Node *parse_assignable_expr(Token **rest, Token *tok) {
+  if (is_ferro_file && tok->kind == TK_IDENT && equal(tok->next, "=")) {
+    // Check if variable is already declared
+    VarScope *sc = find_var(tok);
+    if (!sc) {
+      // Implicit variable declaration - will be created when we see the full assignment
+      // For now, just parse it as a variable reference; the assign function will handle creation
+      *rest = tok->next; // skip identifier
+      return new_node(ND_IMPLICIT_VAR, tok);
+    }
+  }
+  return conditional(rest, tok);
+}
 
-  if (equal(tok, "="))
+static Node *assign(Token **rest, Token *tok) {
+  Node *node = parse_assignable_expr(&tok, tok);
+
+  if (equal(tok, "=")) {
+    // Handle implicit variable declaration
+    if (node->kind == ND_IMPLICIT_VAR) {
+      char *name = get_ident(node->tok);
+      Type *ty = ty_int; // default type, will be inferred from RHS
+      Obj *var = new_lvar(name, ty);
+      var->is_implicit = true; // mark as implicitly declared
+      Node *var_node = new_var_node(var, node->tok);
+      Node *rhs = assign(rest, tok->next);
+      add_type(rhs);
+      
+      // If RHS is array type, decay to pointer for the variable (arrays not assignable in C)
+      Type *var_ty = rhs->ty;
+      if (var_ty->kind == TY_ARRAY) {
+        var_ty = pointer_to(var_ty->base);
+      }
+      
+      // Update variable type from RHS (decayed if array)
+      var->ty = var_ty;
+      var_node->ty = var_ty;
+      
+      // Cast RHS to variable type (array->pointer decay)
+      if (rhs->ty->kind == TY_ARRAY) {
+        rhs = new_cast(rhs, pointer_to(rhs->ty->base));
+      }
+      
+      return new_binary(ND_ASSIGN, var_node, rhs, tok);
+    }
     return new_binary(ND_ASSIGN, node, assign(rest, tok->next), tok);
+  }
 
   if (equal(tok, "+="))
     return to_assign(new_add(node, assign(rest, tok->next), tok));
@@ -2211,26 +3355,42 @@ static Node *conditional(Token **rest, Token *tok) {
   return node;
 }
 
-// logor = logand ("||" logand)*
+// logor = logand ("||" logand | "or" logand)*
 static Node *logor(Token **rest, Token *tok) {
   Node *node = logand(&tok, tok);
-  while (equal(tok, "||")) {
+  for (;;) {
     Token *start = tok;
-    node = new_binary(ND_LOGOR, node, logand(&tok, tok->next), start);
+    if (equal(tok, "||")) {
+      node = new_binary(ND_LOGOR, node, logand(&tok, tok->next), start);
+      continue;
+    }
+    // Python: "or"
+    if (is_ferro_file && tok->kind == TK_OR) {
+      node = new_binary(ND_LOGOR, node, logand(&tok, tok->next), start);
+      continue;
+    }
+    *rest = tok;
+    return node;
   }
-  *rest = tok;
-  return node;
 }
 
-// logand = bitor ("&&" bitor)*
+// logand = bitor ("&&" bitor | "and" bitor)*
 static Node *logand(Token **rest, Token *tok) {
   Node *node = bitor(&tok, tok);
-  while (equal(tok, "&&")) {
+  for (;;) {
     Token *start = tok;
-    node = new_binary(ND_LOGAND, node, bitor(&tok, tok->next), start);
+    if (equal(tok, "&&")) {
+      node = new_binary(ND_LOGAND, node, bitor(&tok, tok->next), start);
+      continue;
+    }
+    // Python: "and"
+    if (is_ferro_file && tok->kind == TK_AND) {
+      node = new_binary(ND_LOGAND, node, bitor(&tok, tok->next), start);
+      continue;
+    }
+    *rest = tok;
+    return node;
   }
-  *rest = tok;
-  return node;
 }
 
 // bitor = bitxor ("|" bitxor)*
@@ -2266,7 +3426,7 @@ static Node *bitand(Token **rest, Token *tok) {
   return node;
 }
 
-// equality = relational ("==" relational | "!=" relational)*
+// equality = relational ("==" relational | "!=" relational | "in" relational | "is" relational)*
 static Node *equality(Token **rest, Token *tok) {
   Node *node = relational(&tok, tok);
 
@@ -2280,6 +3440,17 @@ static Node *equality(Token **rest, Token *tok) {
 
     if (equal(tok, "!=")) {
       node = new_binary(ND_NE, node, relational(&tok, tok->next), start);
+      continue;
+    }
+
+    // Python: "in" and "is" operators
+    if (is_ferro_file && tok->kind == TK_IN) {
+      node = new_binary(ND_IN, node, relational(&tok, tok->next), start);
+      continue;
+    }
+
+    if (is_ferro_file && tok->kind == TK_IS) {
+      node = new_binary(ND_IS, node, relational(&tok, tok->next), start);
       continue;
     }
 
@@ -2516,6 +3687,12 @@ static Node *unary(Token **rest, Token *tok) {
   if (equal(tok, "!"))
     return new_unary(ND_NOT, cast(rest, tok->next), tok);
 
+  // Python: "not" operator (same as ! but lower precedence in Python)
+  // In C, ! has high precedence; in Python, not has lower precedence than comparisons
+  // We'll handle it at the unary level for simplicity
+  if (is_ferro_file && tok->kind == TK_NOT)
+    return new_unary(ND_NOT, cast(rest, tok->next), tok);
+
   if (equal(tok, "~"))
     return new_unary(ND_BITNOT, cast(rest, tok->next), tok);
 
@@ -2675,7 +3852,7 @@ static Type *struct_union_decl(Token **rest, Token *tok) {
 }
 
 // struct-decl = struct-union-decl
-static Type *struct_decl(Token **rest, Token *tok) {
+Type *struct_decl(Token **rest, Token *tok) {
   Type *ty = struct_union_decl(rest, tok);
   ty->kind = TY_STRUCT;
 
@@ -2714,7 +3891,7 @@ static Type *struct_decl(Token **rest, Token *tok) {
 }
 
 // union-decl = struct-union-decl
-static Type *union_decl(Token **rest, Token *tok) {
+Type *union_decl(Token **rest, Token *tok) {
   Type *ty = struct_union_decl(rest, tok);
   ty->kind = TY_UNION;
 
@@ -2735,7 +3912,7 @@ static Type *union_decl(Token **rest, Token *tok) {
 }
 
 // Find a struct member by name.
-static Member *get_struct_member(Type *ty, Token *tok) {
+Member *get_struct_member(Type *ty, Token *tok) {
   for (Member *mem = ty->members; mem; mem = mem->next) {
     // Anonymous struct member
     if ((mem->ty->kind == TY_STRUCT || mem->ty->kind == TY_UNION) &&
@@ -2768,6 +3945,43 @@ static Member *get_struct_member(Type *ty, Token *tok) {
 // This function takes care of anonymous structs.
 static Node *struct_ref(Node *node, Token *tok) {
   add_type(node);
+  
+  // Check if this is a module namespace access (module_obj.module_name is set)
+  if (node->kind == ND_VAR && node->var && node->var->module_name) {
+    // Look up the symbol in the loaded module
+    char *module_name = node->var->module_name;
+    char *member_name = strndup(tok->loc, tok->len);
+    
+    // Find module in cache
+    Obj *module_prog = hashmap_get(&module_cache, module_name);
+    if (!module_prog)
+      error_tok(tok, "module '%s' not loaded", module_name);
+    
+    // Search for public symbol in module globals
+    Obj *sym = NULL;
+    for (Obj *o = module_prog; o; o = o->next) {
+      if (!o->orig_name || !o->is_public)
+        continue;
+      if (strcmp(o->orig_name, member_name) == 0) {
+        sym = o;
+        break;
+      }
+    }
+    
+    if (!sym)
+      error_tok(tok, "module '%s' has no member '%s'", module_name, member_name);
+    
+    // Return a variable node pointing to the actual symbol
+    return new_var_node(sym, tok);
+  }
+  
+  // In Ferro mode, auto-dereference pointer-to-struct on `.` access (like arr.ndim)
+  if (is_ferro_file && node->ty->kind == TY_PTR &&
+      (node->ty->base->kind == TY_STRUCT || node->ty->base->kind == TY_UNION)) {
+    node = new_unary(ND_DEREF, node, tok);
+    add_type(node);
+  }
+
   if (node->ty->kind != TY_STRUCT && node->ty->kind != TY_UNION)
     error_tok(node->tok, "not a struct nor a union");
 
@@ -2832,9 +4046,57 @@ static Node *postfix(Token **rest, Token *tok) {
     }
 
     if (equal(tok, "[")) {
-      // x[y] is short for *(x+y)
       Token *start = tok;
-      Node *idx = expr(&tok, tok->next);
+      tok = tok->next;
+
+      // Check if this is a slice: x[init:inc]
+      bool is_slice = false;
+      Token *peek = tok;
+      while (peek && peek->kind != TK_EOF && !equal(peek, "]")) {
+        if (equal(peek, ":")) {
+          is_slice = true;
+          break;
+        }
+        peek = peek->next;
+      }
+
+      if (is_slice) {
+        // Parse slice: x[init:inc]
+        Node *init = NULL;
+        if (!equal(tok, ":")) {
+          init = expr(&tok, tok);
+        }
+        tok = skip(tok, ":");
+        Node *inc = NULL;
+        if (!equal(tok, "]")) {
+          inc = expr(&tok, tok);
+        }
+        tok = skip(tok, "]");
+
+        add_type(node);
+        Type *base = node->ty;
+
+        // Create slice node
+        Node *slice_node = new_node(ND_SLICE_NEW, start);
+        slice_node->lhs = node;
+        slice_node->init = init;
+        slice_node->inc = inc;
+
+        if (base->kind == TY_SLICE) {
+          slice_node->ty = slice_type(base->base);
+        } else if (base->kind == TY_ARRAY) {
+          slice_node->ty = slice_type(base->base);
+        } else if (base->kind == TY_PTR) {
+          slice_node->ty = slice_type(base->base);
+        } else {
+          error_tok(start, "slice only supported on array, pointer, or slice");
+        }
+        node = slice_node;
+        continue;
+      }
+
+      // Regular index: x[y]
+      Node *idx = expr(&tok, tok);
       tok = skip(tok, "]");
       node = new_unary(ND_DEREF, new_add(node, idx, start), start);
       continue;
@@ -3079,6 +4341,183 @@ static Node *primary(Token **rest, Token *tok) {
     return node;
   }
 
+  // Ferro MVP 1: int(str) builtin - converts string to integer (like Python int())
+  // Detect "int(" as a builtin function call.
+  // NOTE: this must be checked before the generic TK_IDENT/TK_KEYWORD handling below.
+  // "int" is a C keyword so it becomes TK_KEYWORD, not TK_IDENT.
+  if ((tok->kind == TK_IDENT || tok->kind == TK_KEYWORD) && equal(tok, "int") && equal(tok->next, "(")) {
+    Token *start = tok;
+    tok = tok->next;  // skip "int"
+    tok = skip(tok, "(");
+    
+    Node *arg = assign(&tok, tok);
+    add_type(arg);
+    
+    tok = skip(tok, ")");
+    
+    Node *node = new_node(ND_INT_CONV, start);
+    node->ty = ty_int;  // returns int
+    node->lhs = arg;    // string argument
+    *rest = tok;
+    return node;
+  }
+
+  // Ferro MVP 1: float(str) builtin - converts string to float (like Python float())
+  // "float" is a C keyword (TK_KEYWORD).
+  if ((tok->kind == TK_IDENT || tok->kind == TK_KEYWORD) && equal(tok, "float") && equal(tok->next, "(")) {
+    Token *start = tok;
+    tok = tok->next;  // skip "float"
+    tok = skip(tok, "(");
+    
+    Node *arg = assign(&tok, tok);
+    add_type(arg);
+    
+    tok = skip(tok, ")");
+    
+    Node *node = new_node(ND_FLOAT_CONV, start);
+    node->ty = ty_double;  // returns double (Python float is 64-bit)
+    node->lhs = arg;       // string argument
+    *rest = tok;
+    return node;
+  }
+
+  // Ferro MVP 1: str(x) builtin - converts int/float/bool to string (like Python str())
+  // "str" is not a C keyword (TK_IDENT), but is a type alias for char*.
+  if (tok->kind == TK_IDENT && equal(tok, "str") && equal(tok->next, "(")) {
+    Token *start = tok;
+    tok = tok->next;  // skip "str"
+    tok = skip(tok, "(");
+    
+    Node *arg = assign(&tok, tok);
+    add_type(arg);
+    
+    tok = skip(tok, ")");
+    
+    // Create a unique anonymous global buffer for this str() call
+    // Buffer size: 128 bytes (enough for int/float/bool string representations)
+    Type *buf_ty = array_of(ty_char, 128);
+    Obj *buf = new_anon_gvar(buf_ty);
+    
+    Node *node = new_node(ND_STR_CONV, start);
+    node->ty = pointer_to(ty_char);  // returns char* (str)
+    node->lhs = arg;                 // argument to convert
+    node->ret_buffer = buf;          // buffer to store result
+    *rest = tok;
+    return node;
+  }
+
+  // Ferro MVP 1: bool(x) builtin - converts to bool via truthiness (like Python bool())
+  // "bool" is not a C keyword (TK_IDENT), but is a type alias for _Bool.
+  if (tok->kind == TK_IDENT && equal(tok, "bool") && equal(tok->next, "(")) {
+    Token *start = tok;
+    tok = tok->next;  // skip "bool"
+    tok = skip(tok, "(");
+    
+    Node *arg = assign(&tok, tok);
+    add_type(arg);
+    
+    tok = skip(tok, ")");
+    
+    Node *node = new_node(ND_BOOL_CONV, start);
+    node->ty = ty_bool;  // returns bool
+    node->lhs = arg;     // argument to convert
+    *rest = tok;
+    return node;
+  }
+
+  // Ferro MVP 1: len(x) builtin - returns length of string or array (like Python len())
+  // "len" is tokenized as TK_LEN in Ferro files.
+  if ((tok->kind == TK_IDENT || tok->kind == TK_LEN) && equal(tok, "len") && equal(tok->next, "(")) {
+    Token *start = tok;
+    tok = tok->next;  // skip "len"
+    tok = skip(tok, "(");
+    
+    Node *arg = assign(&tok, tok);
+    add_type(arg);
+    
+    tok = skip(tok, ")");
+    
+    Node *node = new_node(ND_LEN, start);
+    node->ty = ty_int;  // returns int
+    node->lhs = arg;    // string or array argument
+    *rest = tok;
+    return node;
+  }
+
+  // Ferro MVP 2: array/list literal [1, 2, 3] or [1.0, 2.0]
+  // Only in Ferro files; C files use compound literals.
+  // Creates an anonymous global array with compile-time initialized data.
+  if (equal(tok, "[") && is_ferro_file) {
+    Token *start = tok;
+    tok = tok->next;
+
+    Node head = {};
+    Node *cur = &head;
+    Type *elem_ty = NULL;
+    int count = 0;
+
+    // Empty list [] -> inferred as int[0]
+    if (!equal(tok, "]")) {
+      while (true) {
+        Node *elem = assign(&tok, tok);
+        add_type(elem);
+
+        // Unify element type: first element wins, others cast to it.
+        if (!elem_ty) {
+          elem_ty = elem->ty;
+        } else if (elem->ty->kind != elem_ty->kind ||
+                   elem->ty->size != elem_ty->size) {
+          // Cast to the first element's type (e.g. int literal in float list)
+          elem = new_cast(elem, elem_ty);
+        }
+
+        cur = cur->next = elem;
+        count++;
+
+        if (!equal(tok, ","))
+          break;
+        tok = tok->next;
+        // Allow trailing comma: [1, 2,]
+        if (equal(tok, "]"))
+          break;
+      }
+    }
+
+    if (!elem_ty)
+      elem_ty = ty_int;
+
+    tok = skip(tok, "]");
+
+    // Materialize into an anonymous global array with compile-time init_data.
+    Type *arr_ty = array_of(elem_ty, count);
+    Obj *arr = new_anon_gvar(arr_ty);
+
+    // Build initializer data
+    Initializer *init = new_initializer(arr_ty, true);
+    Node *cur2 = head.next;
+    for (int i = 0; i < count; i++) {
+      init->children[i] = new_initializer(elem_ty, false);
+      init->children[i]->expr = cur2;
+      cur2 = cur2->next;
+    }
+
+    // Fill init_data for the global (compile-time)
+    char *buf = calloc(arr_ty->size, 1);
+    Relocation rel_head = {};
+    write_gvar_data(&rel_head, init, arr_ty, buf, 0);
+    arr->init_data = buf;
+    arr->rel = rel_head.next;
+
+    // Create ND_ARRAYLIT node: returns a slice (fat pointer) to the array.
+    // This allows len() and indexing to work naturally.
+    Node *node = new_node(ND_ARRAYLIT, start);
+    node->ty = slice_type(elem_ty);  // slice<elem_ty> = {void* ptr, long len}
+    node->lhs = new_var_node(arr, start);  // reference to global array
+    node->val = count;  // element count
+    *rest = tok;
+    return node;
+  }
+
   if (tok->kind == TK_IDENT) {
     // Variable or enum constant
     VarScope *sc = find_var(tok);
@@ -3121,6 +4560,55 @@ static Node *primary(Token **rest, Token *tok) {
 
     node->ty = tok->ty;
     *rest = tok->next;
+    return node;
+  }
+
+  // Ferro MVP 1: True/False literals (type bool, not int)
+  if (tok->kind == TK_TRUE) {
+    Node *node = new_num(1, tok);
+    node->ty = ty_bool;
+    *rest = tok->next;
+    return node;
+  }
+
+  if (tok->kind == TK_FALSE) {
+    Node *node = new_num(0, tok);
+    node->ty = ty_bool;
+    *rest = tok->next;
+    return node;
+  }
+
+  if (tok->kind == TK_NONE) {
+    Node *node = new_num(0, tok);
+    node->ty = pointer_to(ty_void);
+    *rest = tok->next;
+    return node;
+  }
+
+  // Ferro MVP 1: input(prompt?) - reads a line from stdin, returns str (char*)
+  if (tok->kind == TK_INPUT) {
+    Token *start = tok;
+    tok = tok->next;
+    tok = skip(tok, "(");
+    
+    Node *prompt = NULL;
+    if (!equal(tok, ")")) {
+      // Parse prompt expression (usually a string literal)
+      prompt = assign(&tok, tok);
+      add_type(prompt);
+    }
+    tok = skip(tok, ")");
+    
+    // Create a unique anonymous global buffer for this input call
+    // Buffer size: 4096 bytes
+    Type *buf_ty = array_of(ty_char, 4096);
+    Obj *buf = new_anon_gvar(buf_ty);
+    
+    Node *node = new_node(ND_INPUT, start);
+    node->ty = pointer_to(ty_char);  // returns char* (str)
+    node->lhs = prompt;              // optional prompt expression
+    node->ret_buffer = buf;          // buffer to store input
+    *rest = tok;
     return node;
   }
 
@@ -3327,10 +4815,87 @@ static void scan_globals(void) {
 }
 
 static void declare_builtin_functions(void) {
+  if (builtin_alloca)
+    return;
   Type *ty = func_type(pointer_to(ty_void));
   ty->params = copy_type(ty_int);
   builtin_alloca = new_gvar("alloca", ty);
   builtin_alloca->is_definition = false;
+}
+
+// Forward declarations
+static void scan_ferro_toplevel(Token *tok, bool *has_toplevel_stmts, bool *has_explicit_main);
+
+// Scan a Ferro token stream to find:
+//   * has_toplevel_stmts - whether the file contains statements outside of
+//     any def/fn body (i.e. Python-style top-level script code)
+//   * has_explicit_main  - whether the file defines "main" explicitly
+//
+// Ferro's tokenizer emits TK_INDENT/TK_DEDENT for indentation-based blocks
+// (def) and we track braces for C-style blocks (fn). A token is "top-level"
+// when it is neither inside an indented block nor inside braces.
+static void scan_ferro_toplevel(Token *tok, bool *has_toplevel_stmts, bool *has_explicit_main) {
+  *has_toplevel_stmts = false;
+  *has_explicit_main = false;
+
+  int indent_depth = 0;
+  int brace_depth = 0;
+  // Skip the remainder of a declaration header line (def name(...): / cport ...)
+  bool in_decl_header = false;
+
+  for (Token *t = tok; t->kind != TK_EOF; t = t->next) {
+    if (t->kind == TK_NEWLINE) {
+      in_decl_header = false;
+      continue;
+    }
+    if (t->kind == TK_INDENT) {
+      indent_depth++;
+      continue;
+    }
+    if (t->kind == TK_DEDENT) {
+      indent_depth--;
+      continue;
+    }
+    if (t->kind == TK_PUNCT && equal(t, "{")) {
+      brace_depth++;
+      continue;
+    }
+    if (t->kind == TK_PUNCT && equal(t, "}")) {
+      brace_depth--;
+      continue;
+    }
+
+    if (indent_depth > 0 || brace_depth > 0)
+      continue;
+
+    // At top level. Skip the body of a declaration header line.
+    if (in_decl_header)
+      continue;
+
+    if (equal(t, "def") || equal(t, "fn")) {
+      // Check whether this defines "main"
+      Token *name = t->next;
+      if (name->kind == TK_IDENT && name->len == 4 && !strncmp(name->loc, "main", 4))
+        *has_explicit_main = true;
+      // The header line runs until the newline; its body is indented or braced.
+      in_decl_header = true;
+      continue;
+    }
+
+    if (equal(t, "cport") || equal(t, "global") || equal(t, "struct")) {
+      in_decl_header = true;
+      continue;
+    }
+
+    // Import statements are declarations, not top-level script statements.
+    if (equal(t, "import") || equal(t, "from")) {
+      in_decl_header = true;
+      continue;
+    }
+
+    // Any other token at top level is a statement.
+    *has_toplevel_stmts = true;
+  }
 }
 
 // program = (typedef | function-definition | global-variable)*
@@ -3338,24 +4903,140 @@ Obj *parse(Token *tok) {
   declare_builtin_functions();
   globals = NULL;
 
-  while (tok->kind != TK_EOF) {
-    VarAttr attr = {};
-    Type *basety = declspec(&tok, tok, &attr);
+  // Detect Ferro file by checking for Ferro-specific tokens
+  is_ferro_file = false;
+  for (Token *t = tok; t->kind != TK_EOF; t = t->next) {
+    if (t->kind == TK_DEF || t->kind == TK_FN || t->kind == TK_CPORT || t->kind == TK_PRINT ||
+        t->kind == TK_IMPORT || t->kind == TK_FROM || t->kind == TK_INDENT || t->kind == TK_DEDENT || t->kind == TK_NEWLINE ||
+        t->kind == TK_FOR || t->kind == TK_WHILE || t->kind == TK_IF || t->kind == TK_ELIF || t->kind == TK_ELSE ||
+        t->kind == TK_RETURN || t->kind == TK_BREAK || t->kind == TK_CONTINUE || t->kind == TK_PASS ||
+        t->kind == TK_AND || t->kind == TK_OR || t->kind == TK_NOT || t->kind == TK_IN || t->kind == TK_IS ||
+        t->kind == TK_RANGE || t->kind == TK_LEN) {
+      is_ferro_file = true;
+      break;
+    }
+  }
 
-    // Typedef
-    if (attr.is_typedef) {
-      tok = parse_typedef(tok, basety);
-      continue;
+  if (is_ferro_file) {
+    // Ferro MVP 1: parse def, fn, cport, global statements
+    // Support top-level statements (implicit main)
+
+    // Pass 1: scan to detect top-level statements and explicit main
+    bool has_toplevel_stmts = false;
+    bool has_explicit_main = false;
+    scan_ferro_toplevel(tok, &has_toplevel_stmts, &has_explicit_main);
+
+    // Mixing top-level script code with an explicit main is ambiguous.
+    if (has_explicit_main && has_toplevel_stmts)
+      error_tok(tok, "cannot mix top-level statements with an explicit 'main' function");
+
+    // If explicit main exists, don't create implicit main (avoid duplicate symbol)
+    if (has_explicit_main)
+      has_toplevel_stmts = false;
+
+    // Create implicit main if needed
+    Obj *implicit_main = NULL;
+    Node *implicit_body = NULL;
+    Node implicit_head = {};
+    Node *implicit_body_tail = &implicit_head;
+
+    if (has_toplevel_stmts) {
+      Type *func_ty = func_type(ty_int);
+      implicit_main = new_gvar("main", func_ty);
+      implicit_main->is_function = true;
+      implicit_main->is_definition = true;
+      implicit_main->is_static = false;
+      current_fn = implicit_main;
+      locals = NULL;
+      enter_scope();
+      implicit_main->params = locals;
+
+      // Create body block (will be filled incrementally)
+      implicit_body = new_node(ND_BLOCK, tok);
+      implicit_body->body = NULL;  // set at end
     }
 
-    // Function
-    if (is_function(tok)) {
-      tok = function(tok, basety, &attr);
-      continue;
+    // Pass 2: parse file in order
+    while (tok->kind != TK_EOF) {
+      if (tok->kind == TK_NEWLINE) {
+        tok = tok->next;
+        continue;
+      }
+      if (equal(tok, "def")) {
+        // Save implicit main state
+        Obj *saved_fn = current_fn;
+        Obj *saved_locals = locals;
+        Node *saved_g = gotos;
+        Node *saved_l = labels;
+        tok = parse_def(&tok, tok);
+        // Restore
+        current_fn = saved_fn;
+        locals = saved_locals;
+        gotos = saved_g;
+        labels = saved_l;
+      } else if (equal(tok, "fn")) {
+        Obj *saved_fn = current_fn;
+        Obj *saved_locals = locals;
+        Node *saved_g = gotos;
+        Node *saved_l = labels;
+        tok = parse_fn(&tok, tok);
+        current_fn = saved_fn;
+        locals = saved_locals;
+        gotos = saved_g;
+        labels = saved_l;
+      } else if (equal(tok, "cport")) {
+        tok = parse_cport(&tok, tok);
+      } else if (equal(tok, "global")) {
+        tok = parse_global(&tok, tok);
+      } else if (equal(tok, "import")) {
+        tok = parse_import(&tok, tok);
+      } else if (equal(tok, "from")) {
+        tok = parse_from_import(&tok, tok);
+      } else if (equal(tok, "struct")) {
+        tok = parse_struct_indent(&tok, tok);
+      } else {
+        // Top-level statement -> add to implicit main
+        if (!implicit_main)
+          error_tok(tok, "expected 'def', 'fn', 'cport', or 'global' at top level");
+        Node *st = stmt(&tok, tok);
+        add_type(st);
+        while (equal(tok, ";"))
+          tok = tok->next;
+        while (tok->kind == TK_NEWLINE)
+          tok = tok->next;
+        implicit_body_tail = implicit_body_tail->next = st;
+      }
     }
 
-    // Global variable
-    tok = global_variable(tok, basety, &attr);
+    // Finalize implicit main
+    if (implicit_main && current_fn == implicit_main) {
+      implicit_body->body = implicit_head.next;
+      implicit_main->body = implicit_body;
+      implicit_main->locals = locals;
+      leave_scope();
+      resolve_goto_labels();
+    }
+  } else {
+    // Standard C parsing
+    while (tok->kind != TK_EOF) {
+      VarAttr attr = {};
+      Type *basety = declspec(&tok, tok, &attr);
+
+      // Typedef
+      if (attr.is_typedef) {
+        tok = parse_typedef(tok, basety);
+        continue;
+      }
+
+      // Function
+      if (is_function(tok)) {
+        tok = function(tok, basety, &attr);
+        continue;
+      }
+
+      // Global variable
+      tok = global_variable(tok, basety, &attr);
+    }
   }
 
   for (Obj *var = globals; var; var = var->next)

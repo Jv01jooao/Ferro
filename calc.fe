@@ -1,0 +1,54 @@
+def menu():
+    print("=== CALCULADORA FERRO ===")
+    print("1 - Somar")
+    print("2 - Subtrair")
+    print("3 - Multiplicar")
+    print("4 - Dividir")
+    print("0 - Sair")
+    print("")
+
+def ler_numero(mensagem: str):
+    return int(input(mensagem))
+
+def somar(a: int, b: int):
+    return a + b
+
+def subtrair(a: int, b: int):
+    return a - b
+
+def multiplicar(a: int, b: int):
+    return a * b
+
+def dividir(a: int, b: int):
+    if b == 0:
+        print("Erro: divisao por zero")
+        return 0
+    return a / b
+
+opcao = 1
+
+while opcao != 0:
+    menu()
+    opcao = int(input("Escolha uma opcao: "))
+
+    if opcao == 0:
+        print("Saindo...")
+    elif opcao == 1:
+        a = ler_numero("Primeiro numero: ")
+        b = ler_numero("Segundo numero: ")
+        print("Resultado: ", somar(a, b))
+    elif opcao == 2:
+        a = ler_numero("Primeiro numero: ")
+        b = ler_numero("Segundo numero: ")
+        print("Resultado: ", subtrair(a, b))
+    elif opcao == 3:
+        a = ler_numero("Primeiro numero: ")
+        b = ler_numero("Segundo numero: ")
+        print("Resultado: ", multiplicar(a, b))
+    elif opcao == 4:
+        a = ler_numero("Primeiro numero: ")
+        b = ler_numero("Segundo numero: ")
+        print("Resultado: ", dividir(a, b))
+    else:
+        print("Opcao invalida")
+    print("")

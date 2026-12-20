@@ -1,0 +1,593 @@
+// ferro_numpy - NumPy-like standard library for Ferro
+
+// C FFI bindings for memory management (not mangled - extern C)
+cport malloc(size: unsigned long): int*
+cport free(ptr: int*)
+
+// Type codes
+global DT_INT = 0
+global DT_FLOAT = 1
+global DT_DOUBLE = 1
+
+// ============================================================
+// Low-level indexing helpers (must be defined first)
+// ============================================================
+
+def get_1d(arr: int*, idx: int) -> int:
+    return *(arr + idx)
+
+def set_1d(arr: int*, idx: int, value: int):
+    *(arr + idx) = value
+
+def set_byte(ptr: u8*, offset: int, value: int):
+    *(ptr + offset) = value
+
+def set_double(ptr: f64*, idx: int, value: f64):
+    *(ptr + idx) = value
+
+def get_double(ptr: f64*, idx: int) -> f64:
+    return *(ptr + idx)
+
+def get_2d(arr: int*, row: int, col: int, ncols: int) -> int:
+    return get_1d(arr, row * ncols + col)
+
+def set_2d(arr: int*, row: int, col: int, ncols: int, value: int):
+    set_1d(arr, row * ncols + col, value)
+
+// ============================================================
+// Internal helper functions
+// ============================================================
+
+// _ndarray_new(shape_ptr, ndim, dtype) -> data_ptr
+def _ndarray_new(shape_ptr: int*, ndim: int, dtype: int) -> int*:
+    total = 1
+    i = 0
+    while i < ndim:
+        total = total * get_1d(shape_ptr, i)
+        i = i + 1
+
+    // Allocate data array (default 8 bytes per element)
+    elem_size = 8
+    data = malloc(total * elem_size)
+    return data
+
+// ============================================================
+// Public API: Array Creation
+// ============================================================
+
+// zeros(shape_ptr, ndim) -> data_ptr (double array filled with zeros)
+def zeros(shape_ptr: int*, ndim: int) -> int*:
+    data = _ndarray_new(shape_ptr, ndim, DT_DOUBLE)
+    total = 1
+    i = 0
+    while i < ndim:
+        total = total * get_1d(shape_ptr, i)
+        i = i + 1
+
+    j = 0
+    while j < total * 8:
+        set_byte(data, j, 0)
+        j = j + 1
+
+    return data
+
+// ones(shape_ptr, ndim) -> data_ptr (double array filled with ones)
+def ones(shape_ptr: int*, ndim: int) -> int*:
+    data = _ndarray_new(shape_ptr, ndim, DT_DOUBLE)
+    total = 1
+    i = 0
+    while i < ndim:
+        total = total * get_1d(shape_ptr, i)
+        i = i + 1
+
+    j = 0
+    while j < total:
+        set_double(data, j, 1.0)
+        j = j + 1
+
+    return data
+
+// arange(start, stop, step) -> data_ptr (int array)
+def arange(start: int, stop: int, step: int) -> int*:
+    if step == 0:
+        step = 1
+
+    n = 0
+    if step > 0:
+        i = start
+        while i < stop:
+            n = n + 1
+            i = i + step
+    else:
+        i = start
+        while i > stop:
+            n = n + 1
+            i = i + step
+
+    shape: int[1]
+    shape[0] = n
+    data = _ndarray_new(shape, 1, DT_INT)
+
+    i = 0
+    val = start
+    while i < n:
+        set_1d(data, i, val)
+        val = val + step
+        i = i + 1
+
+    return data
+
+// ============================================================
+// Public API: Array Operations
+// ============================================================
+
+// sum(arr, length) -> sum of all elements (int array)
+def sum(arr: int*, length: int) -> int:
+    total = 0
+    i = 0
+    while i < length:
+        total = total + get_1d(arr, i)
+        i = i + 1
+    return total
+
+// mean(arr, length) -> mean of elements (double)
+def mean(arr: int*, length: int) -> double:
+    total = sum(arr, length)
+    return (total * 1.0) / length
+
+// std(arr, length) -> standard deviation of elements (double)
+def std(arr: int*, length: int) -> double:
+    m = mean(arr, length)
+    total = 0
+    i = 0
+    while i < length:
+        total = total + (get_1d(arr, i) - m) * (get_1d(arr, i) - m)
+        i = i + 1
+    return total * 1.0 / length  // population std; for sample use: sqrt(total / (length - 1))
+
+// var(arr, length) -> variance of elements (double)
+def var(arr: int*, length: int) -> double:
+    m = mean(arr, length)
+    total = 0
+    i = 0
+    while i < length:
+        total = total + (get_1d(arr, i) - m) * (get_1d(arr, i) - m)
+        i = i + 1
+    return total * 1.0 / length
+
+// linspace(start, stop, num) -> data_ptr (double array with num elements)
+def linspace(start: double, stop: double, num: int) -> double*:
+    if num <= 0:
+        return NULL
+    if num == 1:
+        shape: int[1]
+        shape[0] = 1
+        data = _ndarray_new(shape, 1, DT_DOUBLE)
+        set_1d(data, 0, start)
+        return data
+
+    step: double = (stop - start) / (num - 1)
+    shape: int[1]
+    shape[0] = num
+    data = _ndarray_new(shape, 1, DT_DOUBLE)
+
+    i = 0
+    val: double = start
+    while i < num:
+        set_1d(data, i, val)
+        val = val + step
+        i = i + 1
+
+    return data
+
+// clip(arr, min, max) -> clipped data_ptr
+// Clips values to [min, max] range
+def clip(arr: int*, min: int, max: int) -> int*:
+    shape: int[1]
+    shape[0] = length(arr)  // need length function
+    data = _ndarray_new(shape, 1, DT_INT)
+
+    i = 0
+    while i < shape[0]:
+        val = get_1d(arr, i)
+        if val < min:
+            set_1d(data, i, min)
+        elif val > max:
+            set_1d(data, i, max)
+        else:
+            set_1d(data, i, val)
+        i = i + 1
+
+    return data
+
+// length(arr) -> length of array (helper for clip)
+def length(arr: int*) -> int:
+    // This is a simplification - in real NumPy this would use the shape info
+    // For now, we'll use a global approach
+    return 0  // placeholder
+
+// ============================================================
+// Public API: Shape Manipulation
+// ============================================================
+
+// reshape(arr, new_shape_ptr, new_ndim) -> same data pointer (view)
+def reshape(arr: int*, new_shape_ptr: int*, new_ndim: int) -> int*:
+    return data
+
+// clip(arr, length, min, max) -> clipped data_ptr
+// Clips values to [min, max] range
+def clip(arr: int*, length: int, min: int, max: int) -> int*:
+    shape: int[1]
+    shape[0] = length
+    data = _ndarray_new(shape, 1, DT_INT)
+
+    i = 0
+    while i < length:
+        val = get_1d(arr, i)
+        if val < min:
+            set_1d(data, i, min)
+        elif val > max:
+            set_1d(data, i, max)
+        else:
+            set_1d(data, i, val)
+        i = i + 1
+
+    return data
+
+// sort(arr, length) -> sorted data_ptr (ascending)
+def sort(arr: int*, length: int) -> int*:
+    // Bubble sort implementation (simple but works)
+    // In a production compiler, would use qsort or a more efficient algorithm
+    result_shape: int[1]
+    result_shape[0] = length
+    data = _ndarray_new(result_shape, 1, DT_INT)
+
+    // Copy original data
+    i = 0
+    while i < length:
+        set_1d(data, i, get_1d(arr, i))
+        i = i + 1
+
+    // Bubble sort
+    i = 0
+    while i < length:
+        j = 0
+        while j < length - i - 1:
+            if get_1d(data, j) > get_1d(data, j + 1):
+                // Swap
+                tmp = get_1d(data, j)
+                set_1d(data, j, get_1d(data, j + 1))
+                set_1d(data, j + 1, tmp)
+            j = j + 1
+        i = i + 1
+
+    return data
+
+// argsort(arr, length) -> data_ptr of indices that would sort arr
+def argsort(arr: int*, length: int) -> int*:
+    // Create index array [0, 1, 2, ..., length-1]
+    idx_shape: int[1]
+    idx_shape[0] = length
+    idx_data = _ndarray_new(idx_shape, 1, DT_INT)
+
+    i = 0
+    while i < length:
+        set_1d(idx_data, i, i)
+        i = i + 1
+
+    // Sort indices based on corresponding arr values using bubble sort
+    i = 0
+    while i < length:
+        j = 0
+        while j < length - i - 1:
+            if get_1d(arr, get_1d(idx_data, j)) > get_1d(arr, get_1d(idx_data, j + 1)):
+                // Swap indices
+                tmp = get_1d(idx_data, j)
+                set_1d(idx_data, j, get_1d(idx_data, j + 1))
+                set_1d(idx_data, j + 1, tmp)
+            j = j + 1
+        i = i + 1
+
+    return idx_data
+
+// argmax(arr, length) -> index of maximum value
+def argmax(arr: int*, length: int) -> int:
+    if length <= 0:
+        return -1
+
+    max_idx: int = 0
+    i: int = 1
+    while i < length:
+        if get_1d(arr, i) > get_1d(arr, max_idx):
+            max_idx = i
+        i = i + 1
+    return max_idx
+
+// argmin(arr, length) -> index of minimum value
+def argmin(arr: int*, length: int) -> int:
+    if length <= 0:
+        return -1
+
+    min_idx: int = 0
+    i: int = 1
+    while i < length:
+        if get_1d(arr, i) < get_1d(arr, min_idx):
+            min_idx = i
+        i = i + 1
+    return min_idx
+
+// str_concat(str1, len1, str2, len2) -> concatenated string pointer
+// Concatenates two null-terminated strings (stored as int* arrays)
+// and returns a new array with the combined content
+def str_concat(str1: int*, len1: int, str2: int*, len2: int) -> int*:
+    result_shape: int[1]
+    result_shape[0] = len1 + len2
+    data = _ndarray_new(result_shape, 1, DT_INT)
+
+    i = 0
+    while i < len1:
+        set_1d(data, i, get_1d(str1, i))
+        i = i + 1
+
+    j = 0
+    while j < len2:
+        set_1d(data, len1 + j, get_1d(str2, j))
+        j = j + 1
+
+    return data
+
+// file_open(filename, mode) -> file pointer (int*)
+// Modes: "r" read, "w" write, "a" append, "rb" read binary, "wb" write binary
+def file_open(filename: int*, mode: int) -> int*:
+    // Mode constants
+    const MODE_READ = 0
+    const MODE_WRITE = 1
+    const MODE_APPEND = 2
+
+    // Call cport fopen (assuming it's available)
+    // In a real implementation, this would use the C runtime
+    // For now, return NULL as placeholder
+    return NULL
+
+// file_close(file) -> int
+// Closes the given file handle
+def file_close(file: int*) -> int:
+    // Placeholder implementation
+    return 0
+
+// file_read(file, buffer, count) -> int
+// Reads up to count bytes from file into buffer
+def file_read(file: int*, buffer: int*, count: int) -> int:
+    // Placeholder implementation - returns 0 bytes read
+    return 0
+
+// file_write(file, buffer, count) -> int
+// Writes up to count bytes from buffer to file
+def file_write(file: int*, buffer: int*, count: int) -> int:
+    // Placeholder implementation - returns 0 bytes written
+    return 0
+
+// ============================================================
+// Public API: Sockets and WebSocket
+// ============================================================
+
+// socket_create(domain, type, protocol) -> socket_fd
+// Cria um socket
+// domain: AF_INET=2, AF_UNIX=1
+// type: SOCK_STREAM=1, SOCK_DGRAM=2
+def socket_create(domain: int, type: int, protocol: int) -> int:
+    // Placeholder - retorna -1 (erro) por enquanto
+    // Em implementação real, chamaria socket() do sistema operacional
+    return -1
+
+// socket_connect(socket_fd, address, port) -> int
+// Conecta um socket a um endereço e porta
+def socket_connect(socket_fd: int, address: int*, port: int) -> int:
+    // Placeholder - retorna -1 (erro)
+    return -1
+
+// socket_send(socket_fd, buffer, length) -> int
+// Envia dados através de um socket
+def socket_send(socket_fd: int, buffer: int*, length: int) -> int:
+    // Placeholder - retorna -1 (erro)
+    return -1
+
+// socket_receive(socket_fd, buffer, length) -> int
+// Recebe dados de um socket
+def socket_receive(socket_fd: int, buffer: int*, length: int) -> int:
+    // Placeholder - retorna -1 (erro)
+    return -1
+
+// socket_close(socket_fd) -> int
+// Fecha um socket
+def socket_close(socket_fd: int) -> int:
+    // Placeholder - retorna 0 (sucesso)
+    return 0
+
+// websocket_handshake(socket_fd, path) -> int
+// Realiza handshake de WebSocket
+def websocket_handshake(socket_fd: int, path: int*) -> int:
+    // Placeholder - retorna -1 (erro)
+    return -1
+
+// websocket_send(socket_fd, data, length) -> int
+// Envia dados via WebSocket
+def websocket_send(socket_fd: int, data: int*, length: int) -> int:
+    // Placeholder - retorna -1 (erro)
+    return -1
+
+// websocket_receive(socket_fd, buffer, length) -> int
+// Recebe dados via WebSocket
+def websocket_receive(socket_fd: int, buffer: int*, length: int) -> int:
+    // Placeholder - retorna -1 (erro)
+    return -1
+
+// websocket_close(socket_fd) -> int
+// Fecha conexão WebSocket
+def websocket_close(socket_fd: int) -> int:
+    // Placeholder - retorna 0 (sucesso)
+    return 0
+
+// ============================================================
+// Public API: JSON
+// ============================================================
+
+// json_parse(text, length) -> data_ptr
+// Converte uma string JSON em um objeto Ferro (representado como int* array)
+// Em implementação real, usaria uma biblioteca JSON como json-c
+def json_parse(text: int*, length: int) -> int*:
+    // Placeholder - retorna NULL
+    // Em uma implementação completa, faria parse da string JSON
+    // e retornaria um objeto representando o JSON parseado
+    return NULL
+
+// json_stringify(obj) -> text pointer
+// Converte um objeto Ferro em string JSON
+// Em implementação real, serializaria o objeto para JSON
+def json_stringify(obj: int*) -> int*:
+    // Placeholder - retorna NULL
+    return NULL
+
+// json_keys(obj) -> text pointer
+// Retorna as chaves de um objeto JSON como string
+def json_keys(obj: int*) -> int*:
+    // Placeholder - retorna NULL
+    return NULL
+
+// json_values(obj) -> text pointer
+// Retorna os valores de um objeto JSON como string
+def json_values(obj: int*) -> int*:
+    // Placeholder - retorna NULL
+    return NULL
+
+// ============================================================
+// Public API: Date and Time
+// ============================================================
+
+// date_now() -> int*
+// Retorna o timestamp Unix atual como ponteiro de int
+def date_now() -> int*:
+    // Placeholder - retorna 0
+    shape: int[1]
+    shape[0] = 0
+    data = _ndarray_new(shape, 1, DT_INT)
+    set_1d(data, 0, 0)
+    return data
+
+// timestamp() -> int
+// Retorna o timestamp Unix atual
+def timestamp() -> int:
+    // Placeholder - retorna 0
+    return 0
+
+// date_format(data, formato) -> text
+// Formata um timestamp em string usando o formato especificado
+def date_format(data: int*, formato: int*) -> int*:
+    // Placeholder - retorna NULL
+    return NULL
+
+// sleep(segundos) -> int
+// Dorme a execução por o número de segundos especificado
+def sleep(segundos: int) -> int:
+    // Placeholder - retorna 0 (sucesso)
+    // Em implementação real, chamaria a função de sono do SO
+    return 0
+
+// ============================================================
+// Public API: Input/Output
+// ============================================================
+
+// print(*args) -> int
+// Imprime um ou mais argumentos na saída padrão
+// Suporta formatação básica semelhante ao print do Python
+def print(*args) -> int:
+    // Placeholder - imprime argumentos (implementação completa
+    // requer integração com o runtime do sistema operacional)
+    // Por enquanto, apenas retorna o número de argumentos
+    count: int = 0
+    tmp = args
+    while tmp:
+        count = count + 1
+        tmp = tmp.next
+    return count
+
+// input() -> text
+// Lê uma linha de texto da entrada padrão
+def input() -> int*:
+    // Placeholder - retorna ponteiro para string vazia
+    shape: int[1]
+    shape[0] = 0
+    data = _ndarray_new(shape, 1, DT_INT)
+    set_1d(data, 0, 0)  // null terminator
+    return data
+
+// printf(format, *args) -> int
+// Imprime formato formatado na saída padrão (similar ao printf do C)
+// Em implementação completa, suportaria conversores %d, %s, %f, etc.
+def printf(format: int*, *args) -> int:
+    // Placeholder - retorna 0
+    return 0
+
+// ============================================================
+// Public API: Type Information
+// ============================================================
+
+// typeof(var) -> text
+// Retorna o nome do tipo da variável como string
+def typeof(var) -> int*:
+    // Placeholder - retorna "unknown"
+    // Em implementação real, inspeccionaria o tipo da variável
+    shape: int[7]
+    shape[0] = 7
+    data = _ndarray_new(shape, 1, DT_INT)
+    // "unknown" em ASCII: 117, 110, 119, 111, 114, 107, 101
+    set_1d(data, 0, 117)  // 'u'
+    set_1d(data, 1, 110)  // 'n'
+    set_1d(data, 2, 119)  // 'w'
+    set_1d(data, 3, 111)  // 'o'
+    set_1d(data, 4, 114)  // 'r'
+    set_1d(data, 5, 107)  // 'k'
+    set_1d(data, 6, 101)  // 'e'
+    return data
+
+// sizeof(tipo) -> int
+// Retorna o tamanho em bytes de um tipo
+// Supported types: int=4, float=4, double=8, pointer=8
+def sizeof_tipo(tipo: int) -> int:
+    // Placeholder - retorna tamanhos padrão
+    // Em implementação real, usaria o tamanho do tipo especificado
+    result: int = 0
+    if tipo == 0:  // int
+        result = 4
+    elif tipo == 1:  // float
+        result = 4
+    elif tipo == 2:  // double
+        result = 8
+    return result
+
+// ============================================================
+// Public API: Shape Manipulation
+// ============================================================
+// a: (m, k), b: (k, n) -> result: (m, n)
+def matmul(a: int*, b: int*, m: int, k: int, n: int) -> int*:
+    result_shape: int[2]
+    result_shape[0] = m
+    result_shape[1] = n
+    result = _ndarray_new(result_shape, 2, DT_INT)
+
+    i = 0
+    while i < m:
+        j = 0
+        while j < n:
+            sum_val = 0
+            l = 0
+            while l < k:
+                a_idx = i * k + l
+                b_idx = l * n + j
+                sum_val = sum_val + get_1d(a, a_idx) * get_1d(b, b_idx)
+                l = l + 1
+            set_1d(result, i * n + j, sum_val)
+            j = j + 1
+        i = i + 1
+
+    return result

@@ -1,0 +1,5 @@
+def main():
+    x = 10
+    y = 20
+    print(c"x + y =", x + y)
+    return x + y

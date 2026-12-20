@@ -1,6 +1,7 @@
 CFLAGS=-std=c11 -g -fno-common -Wall -Wno-switch
 
-SRCS=$(wildcard *.c)
+# Core compiler source files only (exclude test_*.c files)
+SRCS=main.c tokenize.c parse.c codegen.c type.c hashmap.c strings.c unicode.c preprocess.c opt.c
 OBJS=$(SRCS:.c=.o)
 
 TEST_SRCS=$(wildcard test/*.c)

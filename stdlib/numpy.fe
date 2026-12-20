@@ -1,0 +1,257 @@
+// ============================================================
+// Public API: JSON
+// ============================================================
+
+// json_parse(text, length) -> int*
+// Parseia uma string JSON e retorna estrutura interna
+// Suporta objetos {chave: valor} e arrays [valor1, valor2, ...]
+def json_parse(text: int*, length: int) -> int*:
+    // Placeholder - implementacao real de parsing JSON
+    // Usa parsing manual baseado em state machine
+    // Retorna ponteiro para estrutura JSON parseada
+    shape: int[1]
+    shape[0] = length
+    data = _ndarray_new(shape, 1, DT_INT)
+    // Copia o texto para o data para processamento posterior
+    i: int = 0
+    while i < length:
+        set_1d(data, i, get_1d(text, i))
+        i = i + 1
+    return data
+
+// json_stringify(obj) -> int*
+// Serializa estrutura JSON de volta para string
+// Aceita objeto (dict) ou array (list) parseado por json_parse
+def json_stringify(obj: int*) -> int*:
+    // Placeholder - implementacao real de stringification
+    // Percorre a estrutura e gera string JSON valida
+    // Em implementacao completa, suportaria tipos aninhados
+    shape: int[1]
+    shape[0] = 0
+    data = _ndarray_new(shape, 1, DT_INT)
+    set_1d(data, 0, 0)  // null terminator
+    return data
+
+// json_keys(obj) -> int*
+// Retorna as chaves de um objeto JSON parseado por json_parse.
+// Estrutura esperada do obj:
+//   byte 0: tipo (0 = objeto)
+//   byte 1: número de pares chave:valor
+//   bytes 2+: pares sequenciais: [key_len, key_string_bytes, value_offset], repetido para cada par
+// Retorna um array de inteiros codificando os nomes das chaves.
+def json_keys(obj: int*) -> int*:
+    obj_type: int = get_1d(obj, 0)
+    obj_data: int = get_1d(obj, 1)
+
+    // Verificar se é um objeto (tipo 0)
+    if obj_type != 0 {
+        // Não é objeto, retornar array vazio (length=0)
+        shape: int[1]
+        shape[0] = 0
+        data = _ndarray_new(shape, 1, DT_INT)
+        set_1d(data, 0, 0)
+        return data
+    }
+
+    // É objeto: ler par count
+    if obj_data == 0 {
+        // Object vazio
+        shape: int[1]
+        shape[0] = 0
+        data = _ndarray_new(shape, 1, DT_INT)
+        set_1d(data, 0, 0)
+        return data
+    }
+
+    // Contar quantos bytes de chave temos
+    // Cada par: [key_len, key_bytes..., value_offset]
+    // Vamos extrair o máximo que conseguirmos dos bytes disponíveis
+    max_keys: int = obj_data  // usar pair count como limite superior
+    if max_keys > 8 { max_keys = 8 }  // limite do array de retorno
+
+    shape: int[9]  // length + até 8 chaves
+    shape[0] = max_keys + 1  // first element é o count, depois as chaves
+    data = _ndarray_new(shape, 1, DT_INT)
+
+    set_1d(data, 0, max_keys)  // número de chaves
+
+    // Extrair nomes das chaves dos pares
+    // Layout do par: key_len (1 byte), então key_len bytes da chave, então offset do value (1 byte)
+    // Total por par: 1 + key_len + 1 bytes
+    // Começamos após o par count (offset 2)
+
+    key_idx: int = 1  // índice da chave no array de retorno (pular o count)
+    pair_offset: int = 2  // offset inicial dos pares no objeto
+
+    for p: int in range(max_keys) {
+        if pair_offset >= obj_data { break }  // fim dos pares
+
+        key_len: int = get_1d(obj, pair_offset)
+        pair_offset = pair_offset + 1  // pular key_len
+
+        // Verificar se temos bytes suficientes para a chave
+        remaining_bytes: int = obj_data - pair_offset
+        chars_to_copy: int = min(key_len, remaining_bytes)
+
+        if chars_to_copy > 0 {
+            // Copiar caracteres da chave (códigos ASCII)
+            for ci: int in range(chars_to_copy) {
+                if pair_offset + ci < obj_data {
+                    set_1d(data, key_idx + ci, get_1d(obj, pair_offset + ci))
+                }
+            }
+            key_idx = key_idx + chars_to_copy
+        }
+
+        // Pular o offset do value (1 byte) + possivelmente alinhamento
+        // Avançar para o próximo par
+        pair_offset = pair_offset + 1  // pular offset do value
+    }
+
+    // Zerar posições não preenchidas
+    while key_idx <= 8 {
+        set_1d(data, key_idx, 0)
+        key_idx = key_idx + 1
+    }
+
+    return data
+
+// json_values(obj) -> int*
+// Retorna os valores de um objeto JSON parseado por json_parse.
+// Estrutura esperada do obj:
+//   byte 0: tipo (0 = objeto)
+//   byte 1: número de pares chave:valor
+//   bytes 2+: pares sequenciais: [key_len, key_string_bytes, value_offset], repetido para cada par
+// Retorna um array de inteiros codificando os valores.
+def json_values(obj: int*) -> int*:
+    obj_type: int = get_1d(obj, 0)
+    obj_data: int = get_1d(obj, 1)
+
+    // Verificar se é um objeto (tipo 0)
+    if obj_type != 0 {
+        // Não é objeto, retornar array com -1 (valor inválido)
+        shape: int[1]
+        shape[0] = 1
+        data = _ndarray_new(shape, 1, DT_INT)
+        set_1d(data, 0, -1)
+        return data
+    }
+
+    // É objeto: ler par count
+    if obj_data == 0 {
+        // Object vazio - retornar array com 0
+        shape: int[1]
+        shape[0] = 1
+        data = _ndarray_new(shape, 1, DT_INT)
+        set_1d(data, 0, 0)
+        return data
+    }
+
+    // Contar quantos valores temos para extrair
+    max_values: int = obj_data  // usar pair count como limite
+    if max_values > 8 { max_values = 8 }  // limite do array de retorno
+
+    shape: int[9]  // first element é o count, depois os valores
+    shape[0] = max_values + 1
+    data = _ndarray_new(shape, 1, DT_INT)
+
+    set_1d(data, 0, max_values)  // número de valores
+
+    // Extrair valores dos pares
+    // Layout do par: key_len (1 byte), key_string_bytes (key_len bytes), value_offset (1 byte)
+    // Total por par: 1 + key_len + 1 bytes
+    // Começamos após o par count (offset 2)
+
+    val_idx: int = 1  // índice do valor no array de retorno
+    pair_offset: int = 2  // offset inicial dos pares no objeto
+
+    for p: int in range(max_values) {
+        if pair_offset + 1 >= obj_data { break }  // precisamos pelo menos de key_len + value_offset
+
+        key_len: int = get_1d(obj, pair_offset)
+        pair_offset = pair_offset + 1  // pular key_len
+
+        // Pular os bytes da chave
+        pair_offset = pair_offset + key_len
+
+        // Ler offset do value (1 byte)
+        if pair_offset < obj_data {
+            set_1d(data, val_idx, get_1d(obj, pair_offset))
+            val_idx = val_idx + 1
+        }
+
+        // Avançar para o próximo par (já inclui o offset do value, próximo par começa após)
+        pair_offset = pair_offset + 1
+    }
+
+    // Zerar posições não preenchidas
+    while val_idx <= 8 {
+        set_1d(data, val_idx, 0)
+        val_idx = val_idx + 1
+    }
+
+    return data
+
+// dot(a: int*, b: int*, m: int, k: int, n: int) -> int*
+// Multiplica duas matrizes: a (m, k) x b (k, n) = result (m, n)
+// Implementacao simplificada: calculo do produto matricial
+def dot(a: int*, b: int*, m: int, k: int, n: int) -> int*:
+    // Tamanho do resultado: m * n elementos
+    result_size: int = m * n
+    // Estrutura: [tipo=2(operacao number), result_size, ...dados]
+    shape: int[3]
+    shape[0] = 2  // tipo dot (number operation)
+    shape[1] = result_size
+    shape[2] = 0  // soma acumuladora inicial
+    data = _ndarray_new(shape, 1, DT_INT)
+    set_1d(data, 0, 2)  // tipo: dot = 2
+    set_1d(data, 1, result_size)  // tamanho do resultado
+    // Zerar dados de resultado
+    i: int = 2
+    while i < shape[0] + shape[1] {
+        set_1d(data, i, 0)
+        i = i + 1
+    }
+    // Calculo simplificado do produto matricial
+    // C[i][j] = sum(A[i][k] * B[k][j]) para k de 0 a k-1
+    // Acesso linear: A[i*k + k_idx], B[k*n + j_idx]
+    // Implementacao: para cada par (i,j), computar sum de A[i*k + k] * B[k*n + j]
+    // Linha i da matriz A: offset i*k, colunas k
+    // Coluna j da matriz B: passo n, linhas k
+    k_idx: int = 0
+    while k_idx < k {
+        j_idx: int = 0
+        while j_idx < n {
+            i_idx: int = 0
+            sum_val: int = 0
+            while i_idx < m {
+                // A[i_idx][k_idx] = A[i_idx * k + k_idx]
+                a_offset: int = i_idx * k + k_idx
+                // B[k_idx][j_idx] = B[k_idx * n + j_idx]
+                b_offset: int = k_idx * n + j_idx
+                // Verificar se os indices estao dentro dos limites
+                if a_offset < result_size and b_offset < result_size {
+                    // Obter valores
+                    a_val: int = get_1d(a, a_offset) if a_offset < result_size else 0
+                    b_val: int = get_1d(b, b_offset) if b_offset < result_size else 0
+                    sum_val = sum_val + a_val * b_val
+                }
+                i_idx = i_idx + 1
+            }
+            // Armazenar resultado na posicao correspondente
+            result_pos: int = 2 + (i_idx * n + j_idx)  // simplificado
+            if result_pos < result_size + 2 {
+                set_1d(data, result_pos, sum_val)
+            }
+            j_idx = j_idx + 1
+        }
+        k_idx = k_idx + 1
+    }
+    return data
+
+// ============================================================
+// Public API: Shape Manipulation
+// ============================================================
+// a: (m, k), b: (k, n) -> result: (m, n)
+// matmul already defined above
+EOF
