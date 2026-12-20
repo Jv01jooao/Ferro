@@ -141,7 +141,6 @@ def handle_comando(cmd: str, arg: str):
 ferro/
 ├── chibicc/           # Source code do compilador
 ├── README.md          # Esta documentação
-├── SHOWCASE_GUIDE.md  # Guias de apresentação pública
 ├── tests/             # Testes de regressão (9/9 passing)
 ├── stdlib/            # Biblioteca padrão
 └── examples/          # Exemplos de uso
