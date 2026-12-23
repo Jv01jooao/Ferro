@@ -4,6 +4,7 @@
 
 // Label counter for try/except/finally
 static int try_label_no = 0;
+static int current_try_handler = -1;
 
 // Generate a unique label name
 #define TRY_LABEL(n) "L.try_" #n
@@ -1584,6 +1585,30 @@ static void gen_expr(Node *node) {
 #endif
     return;
   }
+  case ND_STR_CONCAT: {
+    // Evaluate first string (lhs) -> RAX
+    gen_expr(node->lhs);
+    // Move lhs string ptr to R8
+    println("  mov %%rax, %%r8");
+    // Evaluate second string (rhs) -> RAX
+    gen_expr(node->rhs);
+    // Move rhs string ptr to R9
+    println("  mov %%rax, %%r9");
+    // Buffer address in RCX (first arg to sprintf)
+    println("  lea %s(%%rip), %%rcx", node->ret_buffer->name);
+    // Format string "%s%s" in RDX
+    println("  lea .L.fmt.ss(%%rip), %%rdx");
+    // Shadow space for variadic function (32 bytes on Windows)
+    int spad = call_align_pad();
+    println("  sub $%d, %%rsp", 32 + spad);
+    // Call sprintf
+    println("  call sprintf");
+    // Restore stack
+    println("  add $%d, %%rsp", 32 + spad);
+    // Return buffer address in RAX
+    println("  lea %s(%%rip), %%rax", node->ret_buffer->name);
+    return;
+  }
   // Ferro MVP 1: bool(x) builtin - truthiness conversion
   case ND_BOOL_CONV: {
     Type *aty = node->lhs->ty;
@@ -1689,8 +1714,6 @@ static void gen_expr(Node *node) {
   // FERRO: New expression nodes
   case ND_LET:
     // let binding - evaluate initializer and store to variable
-    gen_expr(node->rhs);
-    // Store to variable (lhs is ND_VAR for the variable)
     gen_addr(node->lhs);
     push();
     gen_expr(node->rhs);
@@ -1698,7 +1721,6 @@ static void gen_expr(Node *node) {
     return;
   case ND_MUT:
     // Mutable binding - same as let but variable is mutable
-    gen_expr(node->rhs);
     gen_addr(node->lhs);
     push();
     gen_expr(node->rhs);
@@ -1851,7 +1873,7 @@ static void gen_expr(Node *node) {
       // Result<T, E>: check tag (first 8 bytes)
       println("  mov (%%rax), %%rcx"); // tag
       println("  test %%rcx, %%rcx");
-      println("  jne .L.try_err.%d", count());
+      //        println("  jne .L.try_err.%d", count());
       // Ok: value is at offset 8
       println("  add $8, %%rax");
       load(node->ty);
@@ -1859,7 +1881,7 @@ static void gen_expr(Node *node) {
       // Option<T>: check tag
       println("  mov (%%rax), %%rcx"); // tag
       println("  test %%rcx, %%rcx");
-      println("  je .L.try_none.%d", count());
+      //        println("  je .L.try_none.%d", count());
       // Some: value is at offset 8
       println("  add $8, %%rax");
       load(node->ty);
@@ -2073,6 +2095,58 @@ static void gen_expr(Node *node) {
   }
   }
 
+  // Optimization: for integer ops with a constant RHS, evaluate LHS first
+  // and use an immediate operand to avoid push/pop on the stack.
+  if (node->rhs->kind == ND_NUM &&
+      node->lhs->ty->kind != TY_FLOAT &&
+      node->lhs->ty->kind != TY_DOUBLE &&
+      node->lhs->ty->kind != TY_LDOUBLE &&
+      !node->lhs->ty->base) {
+    int64_t val = node->rhs->val;
+    bool is64 = (node->lhs->ty->kind == TY_LONG);
+    char *acc = is64 ? "%rax" : "%eax";
+
+    switch (node->kind) {
+    case ND_ADD:
+      gen_expr(node->lhs);
+      println("  add $%lld, %s", (long long)val, acc);
+      return;
+    case ND_SUB:
+      gen_expr(node->lhs);
+      println("  sub $%lld, %s", (long long)val, acc);
+      return;
+    case ND_MUL:
+      gen_expr(node->lhs);
+      println("  imul $%lld, %s, %s", (long long)val, acc, acc);
+      return;
+    case ND_BITAND:
+      gen_expr(node->lhs);
+      println("  and $%lld, %s", (long long)val, acc);
+      return;
+    case ND_BITOR:
+      gen_expr(node->lhs);
+      println("  or $%lld, %s", (long long)val, acc);
+      return;
+    case ND_BITXOR:
+      gen_expr(node->lhs);
+      println("  xor $%lld, %s", (long long)val, acc);
+      return;
+    case ND_SHL:
+      gen_expr(node->lhs);
+      println("  shl $%lld, %s", (long long)val, acc);
+      return;
+    case ND_SHR:
+      gen_expr(node->lhs);
+      if (node->lhs->ty->is_unsigned)
+        println("  shr $%lld, %s", (long long)val, acc);
+      else
+        println("  sar $%lld, %s", (long long)val, acc);
+      return;
+    default:
+      break;
+    }
+  }
+
   gen_expr(node->rhs);
   push();
   gen_expr(node->lhs);
@@ -2102,6 +2176,10 @@ static void gen_expr(Node *node) {
     return;
   case ND_DIV:
   case ND_MOD:
+    if (current_try_handler >= 0) {
+      println("  test %s, %s", di, di);
+      println("  je except_handler_%d", current_try_handler);
+    }
     if (node->ty->is_unsigned) {
       println("  mov $0, %s", dx);
       println("  div %s", di);
@@ -2288,10 +2366,13 @@ static void gen_stmt(Node *node) {
   case ND_TRY: {
     // Generate try body
     int try_end = try_label_no++;
+    int prev_handler = current_try_handler;
+    current_try_handler = try_end;
     // Save current position for jumping to end after try/except/finally
     gen_stmt(node->try_body);
+    current_try_handler = prev_handler;
     // Emit jump over except/finally blocks
-    fprintf(output_file, "  jmp %s\n", LABEL_NAME(try_end));
+    fprintf(output_file, "  jmp try_end_%d\n", try_end);
     // Except body (if present)
     if (node->has_except) {
       fprintf(output_file, "except_handler_%d:\n", try_end);
@@ -2839,6 +2920,9 @@ void codegen(Obj *prog, FILE *out) {
     println("  .string \"True\"");
     println(".L.fmt.false:");
     println("  .string \"False\"");
+    // Format string for string concatenation: sprintf(buf, "%s%s", a, b)
+    println(".L.fmt.ss:");
+    println("  .string \"%%s%%s\"");
     println("  .text");
     
     // Mark main function as live

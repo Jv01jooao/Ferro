@@ -1696,19 +1696,65 @@ static Node *stmt(Token **rest, Token *tok) {
     if (tok->kind == TK_TRY) {
       Node *node = new_node(ND_TRY, tok);
       tok = tok->next;
-      node->try_body = compound_stmt(&tok, tok);
+      tok = skip(tok, ":"); // skip ':'
+      node->try_body = compound_stmt_indent(&tok, tok);
       if (tok->kind == TK_EXCEPT) {
         node->has_except = true;
         tok = tok->next;
-        node->except_body = compound_stmt(&tok, tok);
+        tok = skip(tok, ":");
+        node->except_body = compound_stmt_indent(&tok, tok);
       }
       if (tok->kind == TK_FINALLY) {
         node->has_finally = true;
         tok = tok->next;
-        node->finally_body = compound_stmt(&tok, tok);
+        tok = skip(tok, ":");
+        node->finally_body = compound_stmt_indent(&tok, tok);
       }
       *rest = tok;
       return node;
+    }
+
+    // let binding (Ferro MVP 2): let [mut] name [: type] = expr;
+    if (tok->kind == TK_LET) {
+      Token *let_tok = tok;
+      tok = tok->next; // skip 'let'
+      // optional 'mut'
+      if (tok->kind == TK_IDENT && equal(tok, "mut"))
+        tok = tok->next;
+      if (tok->kind != TK_IDENT)
+        error_tok(tok, "expected variable name after let");
+      char *name = get_ident(tok);
+      tok = tok->next;
+
+      Type *ty = NULL;
+      if (equal(tok, ":")) {
+        tok = tok->next;
+        ty = typename(&tok, tok);
+      }
+
+      tok = skip(tok, "=");
+      Node *rhs = assign(&tok, tok);
+      add_type(rhs);
+
+      Type *var_ty = ty ? ty : rhs->ty;
+      if (var_ty->kind == TY_ARRAY)
+        var_ty = pointer_to(var_ty->base);
+
+      Obj *var = new_lvar(name, var_ty);
+      var->is_implicit = true;
+      Node *var_node = new_var_node(var, let_tok);
+
+      Node *node = new_node(ND_LET, let_tok);
+      node->lhs = var_node;
+      node->rhs = rhs;
+      node->ty = var_ty;
+
+      if (tok->kind == TK_NEWLINE || tok->kind == TK_EOF || tok->kind == TK_DEDENT ||
+          equal(tok, ";") || equal(tok, "}")) {
+        *rest = tok;
+        return new_unary(ND_EXPR_STMT, node, let_tok);
+      }
+      error_tok(tok, "expected statement terminator after let binding");
     }
 
     // return [expr] (no semicolon, NEWLINE or '}' terminates)
@@ -2325,8 +2371,6 @@ static Node *compound_stmt_indent(Token **rest, Token *tok) {
   Node head = {};
   Node *cur = &head;
 
-  enter_scope();
-
   // Consume optional leading newlines
   while (equal(tok, "\n") || tok->kind == TK_NEWLINE)
     tok = tok->next;
@@ -2362,8 +2406,6 @@ static Node *compound_stmt_indent(Token **rest, Token *tok) {
   } else {
     error_tok(tok, "expected DEDENT");
   }
-
-  leave_scope();
 
   node->body = head.next;
   *rest = tok;
@@ -3564,6 +3606,18 @@ static Node *shift(Token **rest, Token *tok) {
 static Node *new_add(Node *lhs, Node *rhs, Token *tok) {
   add_type(lhs);
   add_type(rhs);
+
+  // char* + char* → string concatenation via sprintf
+  if ((lhs->ty->kind == TY_ARRAY || lhs->ty->kind == TY_PTR) &&
+      lhs->ty->base && lhs->ty->base->kind == TY_CHAR &&
+      (rhs->ty->kind == TY_ARRAY || rhs->ty->kind == TY_PTR) &&
+      rhs->ty->base && rhs->ty->base->kind == TY_CHAR) {
+    Node *node = new_binary(ND_STR_CONCAT, lhs, rhs, tok);
+    Type *buf_ty = array_of(ty_char, 256);
+    Obj *buf = new_anon_gvar(buf_ty);
+    node->ret_buffer = buf;
+    return node;
+  }
 
   // num + num
   if (is_numeric(lhs->ty) && is_numeric(rhs->ty))

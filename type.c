@@ -304,6 +304,9 @@ void add_type(Node *node) {
     usual_arith_conv(&node->lhs, &node->rhs);
     node->ty = node->lhs->ty;
     return;
+  case ND_STR_CONCAT:
+    node->ty = pointer_to(ty_char);
+    return;
   case ND_NEG: {
     Type *ty = get_common_type(ty_int, node->lhs->ty);
     node->lhs = new_cast(node->lhs, ty);
@@ -444,13 +447,18 @@ void add_type(Node *node) {
     // Type already set in parser as slice_type(elem_ty)
     return;
   case ND_TRY:
-    // Result<T, E> -> T (propagates E)
-    if (node->lhs->ty->kind == TY_RESULT)
-      node->ty = node->lhs->ty->result_ok;
-    else if (node->lhs->ty->kind == TY_OPTION)
-      node->ty = node->lhs->ty->option_inner;
-    else
-      error_tok(node->tok, "try operator requires Result or Option type");
+    if (node->lhs) {
+      // Expression try: Result<T, E> -> T (propagates E)
+      if (node->lhs->ty->kind == TY_RESULT)
+        node->ty = node->lhs->ty->result_ok;
+      else if (node->lhs->ty->kind == TY_OPTION)
+        node->ty = node->lhs->ty->option_inner;
+      else
+        error_tok(node->tok, "try operator requires Result or Option type");
+    } else {
+      // Statement try/except: type is void
+      node->ty = ty_void;
+    }
     return;
   case ND_RESULT_OK:
     node->ty = result_type(node->lhs->ty, ty_void); // error type inferred later
