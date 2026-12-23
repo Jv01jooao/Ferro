@@ -4,4 +4,153 @@ def greet(name):
 def add(a, b):
     return a + b
 
-global PI: double = 3.14159
+// ============================================================
+// Advanced Mathematical Constants
+// ============================================================
+global PI: double = 3.14159265358979
+global E: double = 2.71828182845905
+
+// ============================================================
+// Basic Mathematics
+// ============================================================
+
+// abs_d(x: double) -> double
+// Retorna o valor absoluto de x
+def abs_d(x: double) -> double:
+    if x < 0:
+        return -x
+    return x
+
+// min_d(x: double, y: double) -> double
+// Retorna o menor de dois valores double
+def min_d(x: double, y: double) -> double:
+    if x < y:
+        return x
+    return y
+
+// max_d(x: double, y: double) -> double
+// Retorna o maior de dois valores double
+def max_d(x: double, y: double) -> double:
+    if x > y:
+        return x
+    return y
+
+// sqrt_d(x: double) -> double
+// Retorna a raiz quadrada de x
+// Implementacao: usa algoritmo de Newton-Raphson simplificado
+def sqrt_d(x: double) -> double:
+    if x <= 0:
+        if x == 0:
+            return 0
+        error("sqrt of negative number")
+    
+    guess: double = x / 2
+    i: int = 0
+    while i < 20:
+        guess = 0.5 * (guess + x / guess)
+        i = i + 1
+    return guess
+
+// pow_d(base: double, exp: double) -> double
+// Retorna base^exp
+// Implementacao simplificada usando multiplicacao repetida para expoentes inteiros
+def pow_d(base: double, exp: double) -> double:
+    if exp == 0:
+        return 1
+    if exp < 0:
+        return 1 / pow_d(base, -exp)
+    result: double = 1
+    i: int = 0
+    while i < exp:
+        result = result * base
+        i = i + 1
+    return result
+
+// ============================================================
+// Trigonometric Functions (in radians)
+// ============================================================
+
+// sin_d(x: double) -> double
+// Seno de x (radianos)
+def sin_d(x: double) -> double:
+    // Reduzir o angulo ao intervalo [-pi, pi]
+    var reduced: double = x
+    while reduced > PI:
+        reduced = reduced - 2 * PI
+    while reduced < -PI:
+        reduced = reduced + 2 * PI
+    // Aproximacao de polynomial de 3rd degree para [-pi, pi]
+    // sin(x) ~= x - x^3/6
+    return reduced - (reduced * reduced * reduced) / 6
+
+// cos_d(x: double) -> double
+// Cosseno de x (radianos)
+def cos_d(x: double) -> double:
+    // Similar a sin, com aproximacao diferente
+    var reduced: double = x
+    while reduced > PI:
+        reduced = reduced - 2 * PI
+    while reduced < -PI:
+        reduced = reduced + 2 * PI
+    // cos(x) ~= 1 - x^2/2
+    return 1 - (reduced * reduced) / 2
+
+// tan_d(x: double) -> double
+// Tangente de x (radianos)
+def tan_d(x: double) -> double:
+    // tan(x) = sin(x) / cos(x)
+    // Cuidado com os pontos onde cos(x) = 0
+    var s: double = sin_d(x)
+    var c: double = cos_d(x)
+    if c == 0:
+        error("tan of odd multiple of pi/2")
+    return s / c
+
+// ============================================================
+// Statistical Functions (for arrays)
+// ============================================================
+
+// mean_1d(a: int*, length: int) -> double
+// Calcula a media aritmetica de um array de inteiros
+def mean_1d(a: int*, length: int) -> double:
+    // Soma todos os elementos e divide pelo length
+    var s: double = 0
+    i: int = 0
+    while i < length:
+        s = s + get_1d(a, i)
+        i = i + 1
+    return s / length
+
+// std_1d(a: int*, length: int) -> double
+// Calcula o desvio padrao de um array de inteiros
+def std_1d(a: int*, length: int) -> double:
+    // Primeiro calcula a media, depois a raiz quadrada da variancia
+    var m: double = mean_1d(a, length)
+    var v: double = 0
+    i: int = 0
+    while i < length:
+        v = v + (get_1d(a, i) - m) * (get_1d(a, i) - m)
+        i = i + 1
+    return sqrt_d(v / length)
+
+// ============================================================
+// Helper Functions
+// ============================================================
+
+// floor_d(x: double) -> double
+// Retorna o maior inteiro menor ou igual a x
+def floor_d(x: double) -> double:
+    // Implementacao simplificada usando truncamento
+    var i: int = int(x)
+    if i > x:
+        i = i - 1
+    return i
+
+// ceil_d(x: double) -> double
+// Retorna o menor inteiro maior ou igual a x
+def ceil_d(x: double) -> double:
+    var i: int = int(x)
+    if i < x:
+        i = i + 1
+    return i
+EOF
