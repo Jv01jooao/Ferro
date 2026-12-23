@@ -252,6 +252,7 @@ static TokenKind keyword_kind(char *kw) {
   // Python built-ins
   if (strcmp(kw, "range") == 0) return TK_RANGE;
   if (strcmp(kw, "len") == 0) return TK_LEN;
+  if (strcmp(kw, "match") == 0) return TK_MATCH;
   return TK_IDENT; // Not a Ferro keyword, keep as identifier
 }
 

@@ -2170,6 +2170,49 @@ static Node *stmt(Token **rest, Token *tok) {
     return node;
   }
 
+  if (equal(tok, "match")) {
+    Node *node = new_node(ND_MATCH, tok);
+    tok = tok->next;  // skip "match"
+    node->cond = expr(&tok, tok);  // parse the expression being matched
+    if (!equal(tok, "{"))
+      error_tok(tok, "expected '{' after match expression");
+    tok = tok->next;  // skip "{"
+
+    // Initialize arms list
+    node->match_arms = NULL;
+    Node **arms_tail = &node->match_arms;
+
+    // Parse arms until '}'
+    while (!equal(tok, "}")) {
+      Node *arm = new_node(ND_MATCH_ARM, tok);
+
+      // Optional "case" keyword
+      if (equal(tok, "case"))
+        tok = tok->next;
+
+      // Pattern expression
+      arm->lhs = expr(&tok, tok);
+
+      // Expect colon after pattern (case pattern: body)
+      if (!equal(tok, ":"))
+        error_tok(tok, "expected ':' after pattern");
+      tok = tok->next;  // skip ":"
+
+      // Body of the arm
+      arm->rhs = stmt(rest, tok);
+
+      // Link arm
+      *arms_tail = arm;
+      arms_tail = &arm->next;
+
+      // Skip comma between arms if present, or }
+      if (!equal(tok, "}"))
+        tok = skip(tok, ",");
+    }
+
+    return node;
+  }
+
   if (equal(tok, "asm"))
     return asm_stmt(rest, tok);
 
