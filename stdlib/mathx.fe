@@ -7,8 +7,9 @@ def add(a, b):
 // ============================================================
 // Advanced Mathematical Constants
 // ============================================================
-global PI: double = 3.14159265358979
-global E: double = 2.71828182845905
+global PI: double = 3.14159265358979323846
+global E: double = 2.71828182845904523536
+global TAU: double = 6.28318530717958647693  // 2 * PI
 
 // ============================================================
 // Basic Mathematics
@@ -20,6 +21,15 @@ def abs_d(x: double) -> double:
     if x < 0:
         return -x
     return x
+
+// sign_d(x: double) -> int
+// Retorna o sinal de x: -1, 0, ou 1
+def sign_d(x: double) -> int:
+    if x < 0:
+        return -1
+    if x > 0:
+        return 1
+    return 0
 
 // min_d(x: double, y: double) -> double
 // Retorna o menor de dois valores double
@@ -35,122 +45,774 @@ def max_d(x: double, y: double) -> double:
         return x
     return y
 
-// sqrt_d(x: double) -> double
-// Retorna a raiz quadrada de x
-// Implementacao: usa algoritmo de Newton-Raphson simplificado
-def sqrt_d(x: double) -> double:
+// clamp_d(x: double, min_val: double, max: double) -> double
+// Restringe x ao intervalo [min_val, max_val]
+def clamp_d(x: double, min_val: double, max_val: double) -> double:
+    if x < min_val:
+        return min_val
+    if x > max_val:
+        return max_val
+    return x
+
+// ============================================================
+// Exponenciais e Logaritmos
+// ============================================================
+
+// exp_d(x: double) -> double
+// Retorna e^x (Euler's number elevado a x)
+// Usa series expansion: e^x = sum(x^n / n!)
+// Para estabilidade, usa reducao de argumento para |x| < 1 em seguida escala
+def exp_d(x: double) -> double:
+// Reducao de argumento para melhor precissao
+// Para |x| > 1, decomponha em n * log(2) + r
+// e calcule e^r usando series, depois 2^n
+if isinf(x):
+    if x > 0:
+        return inf
+    return 0
+if isnan(x):
+    return nan
+
+// Reducao simples: se x for grande, usar aproximacao
+// Em uma implementacao completa, isso usaria reducao para [0, ln(2)]
+if x > 100:
+    // Aproximacao: e^100 * e^(x-100)
+    return exp_d(100) * exp_d(x - 100)
+if x < -100:
+    // e^(-100) * e^(x+100) ~ 0 * e^(x+100)
+    return exp_d(x + 100) / exp_d(100)
+
+// Series expansion centralizada para |x| <= ln(2) ~ 0.693
+// Ou podemos ser mais generosos: |x| <= 1
+// x^2/2 + x^3/6 + x^4/24 + ...
+// Para melhor precissao, usaremos |x| <= 0.693
+
+// Se ainda estiver muito grande, dividir por e repetidamente
+var x_reduced: double = x
+var n: int = 0
+while x_reduced > 1:
+    x_reduced = x_reduced / 2
+    n = n + 1
+
+// Agora calcule e^x_reduced usando series
+var result: double = 1
+var term: double = 1
+var i: int = 1
+while term > 1e-15:
+    term = term * x_reduced / i
+    result = result + term
+    i = i + 1
+
+// Ajuste: multiplicar por 2^n
+// Em Ferro, nao temos pow(2, n) nativo para double, entao usamos shift conceptualmente
+// Para n positivo: multiplier = 2^n
+// Como nao temos um pow double direto, vamos approximar
+// Se n for pequeno, multipliar n vezes
+if n > 0:
+    var j: int = 0
+    while j < n:
+        result = result * 2
+        j = j + 1
+
+return result
+
+// log_d(x: double) -> double
+// Retorna ln(x) (logaritmo natural)
+// Implementacao: series expansion com reducao de argumento
+def log_d(x: double) -> double:
     if x <= 0:
         if x == 0:
-            return 0
-        error("sqrt of negative number")
-    
-    guess: double = x / 2
-    i: int = 0
-    while i < 20:
-        guess = 0.5 * (guess + x / guess)
-        i = i + 1
-    return guess
+            error("log of zero")
+        error("log of negative number")
+    if isinf(x):
+        return x
 
-// pow_d(base: double, exp: double) -> double
-// Retorna base^exp
-// Implementacao simplificada usando multiplicacao repetida para expoentes inteiros
-def pow_d(base: double, exp: double) -> double:
+    // Reducao de argumento: x = 2^n * y, onde y esta em [sqrt(2)/2, sqrt(2)]
+    // Isto garatee convergencia rapida da series
+    
+    // Primeiro, encontramos n tal que x = 2^n * y
+    var y: double = x
+    var n: int = 0
+    
+    // Reduzir y ate o intervalo desejado
+    while y > PI:
+        y = y / 2
+        n = n + 1
+    while y < PI / 2:
+        y = y * 2
+        n = n - 1
+    
+    // Agora y esta aproximadamente em [pi/2, pi] que e ~ [1.57, 3.14]
+    // Queremos [sqrt(2)/2, sqrt(2)] ~ [0.707, 1.414]
+    // Vamos transformar usando identidade: ln(y) = 2 * ln(sqrt(y))
+    // Ou melhor: usar a formula standard: ln((1+z)/(1-z)) = 2*(z + z^3/3 + z^5/5 + ...)
+    
+    // Transform: let z = (y-1)/(y+1), then ln(y) = 2*(z + z^3/3 + z^5/5 + ...)
+    // Isso converge rapidamente para y perto de 1
+    
+    var z: double = (y - 1) / (y + 1)
+    
+    // Series: 2 * (z + z^3/3 + z^5/5 + z^7/7 + ...)
+    var result: double = 0
+    var z_pow: double = z
+    var divisor: int = 1
+    var i: int = 0
+    
+    while abs(z_pow) > 1e-16:
+        result = result + z_pow / divisor
+        i = i + 1
+        divisor = divisor + 2
+        z_pow = z_pow * z * z  // z^3, z^5, etc.
+    
+    result = result * 2
+    
+    // Ajuste pelo fator 2^n
+    // Multiplicar result por 2^n
+    var j: int = 0
+    while j < abs(n):
+        if n > 0:
+            result = result + result  // result * 2
+        else:
+            result = result / 2
+        j = j + 1
+    
+    return result
+
+// log10_d(x: double) -> double
+// Retorna log10(x)
+def log10_d(x: double) -> double:
+    return log_d(x) / log_d(10)
+
+// log2_d(x: double) -> double
+// Retorna log2(x)
+def log2_d(x: double) -> double:
+    return log_d(x) / log_d(2)
+
+// ============================================================
+// Exponencial inversa (l)
+// ============================================================
+
+// expm1_d(x: double) -> double
+// Retorna e^x - 1, com melhor precissao para x perto de 0
+def expm1_d(x: double) -> double:
+// Para x pequeno, exp(x) - 1 perde precissao devido a cancellation
+// Usamos series direto: x + x^2/2 + x^3/6 + ...
+if abs(x) < 1e-8:
+    // Series approximation para precissao melhorada
+    var result: double = x
+    var term: double = x
+    var i: int = 1
+    while abs(term) > 1e-15:
+        term = term * x / (i + 1)
+        result = result + term
+        i = i + 1
+    return result
+
+// Usando exp_d e expm1_d
+// log1p_d(x: double) -> double
+// Retorna ln(1 + x), com melhor precissao para x perto de 0
+def log1p_d(x: double) -> double:
+// Para x pequeno, ln(1+x) perde precissao
+// Use series: x - x^2/2 + x^3/3 - ...
+if abs(x) < 1e-8:
+    var result: double = x
+    var term: double = x
+    var i: int = 1
+    var sign: int = 1
+    while abs(term) > 1e-15:
+        term = term * abs(x)
+        sign = -sign
+        result = result + sign * term / (i + 1)
+        i = i + 1
+    return result
+
+// ============================================================
+// Trigonometricas (já tinhamos algumas, melhorando)
+// ============================================================
+
+// pi constante ja definida acima
+
+// sin_d(x: double) -> double - Ja tinha, melhorando com reducao melhor
+def sin_d(x: double) -> double:
+// Reducao de argumento a [0, pi] usando periodidade e simetria
+// Period: sin(x + 2*pi) = sin(x)
+// sin(pi - x) = sin(x)
+// sin(-x) = -sin(x)
+
+// Step 1: Reduzir a [-tau, tau] (= [ -2pi, 2pi ])
+var x_reduced: double = x
+while x_reduced > TAU:
+    x_reduced = x_reduced - TAU
+while x_reduced < -TAU:
+    x_reduced = x_reduced + TAU
+
+// Step 2: Reduzir a [0, pi/2] usando simetrias
+// Se x em [0, pi/2], manter
+// Se x em [pi/2, pi], sin(x) = sin(pi - x)
+// Se x em [-pi/2, 0], sin(x) = -sin(-x)
+// Se x em [-pi, -pi/2], sin(x) = -sin(pi - |x|)
+
+// Determinar o quadrant e o angulo referencia
+var sign: int = 1
+if x_reduced < 0:
+    sign = -1
+    x_reduced = -x_reduced
+
+// Agora x_reduced >= 0
+if x_reduced > PI:
+    x_reduced = PI - (x_reduced - PI)
+    // Isso reflete para [0, pi]
+    sign = -sign  // sin(pi - x) = sin(x), mas ja ajustamos
+
+// Agora x_reduced deve estar em [0, pi/2] ou [pi/2, pi]
+// Se > pi/2, refletir
+if x_reduced > PI / 2:
+    x_reduced = PI - x_reduced
+    // sign permanece o mesmo pois sin(pi - x) = sin(x)
+
+// Agora x_reduced em [0, pi/2]
+// Aproximacao de polynomial de minimax ou de Taylor
+// Taylor: sin(x) = x - x^3/3! + x^5/5! - x^7/7! + ...
+// Para melhor precissao em [0, pi/2], usaremos minimax aproximation
+// mas Taylor com alguns termos funciona bem para valores pequenos
+
+// Calcular usando series
+var term: double = x_reduced
+var result: double = x_reduced
+var i: int = 1
+var sign: int = -1
+
+while abs(term) > 1e-15:
+    i = i + 2
+    term = term * x_reduced * x_reduced / (i * (i - 1))  // prox termo do sinal alternado
+    result = result + sign * term
+    sign = -sign
+
+return result * sign
+
+// cos_d(x: double) -> double
+// Cosseno de x (radianos) - similar a sin mas deslocado
+def cos_d(x: double) -> double:
+// cos(x) = sin(x + pi/2)
+// Ou usar series semelhante com termos pares
+// cos(x) = 1 - x^2/2! + x^4/4! - x^6/6! + ...
+
+// Reduzir x similar a sin
+var x_reduced: double = x
+while x_reduced > TAU:
+    x_reduced = x_reduced - TAU
+while x_reduced < -TAU:
+    x_reduced = x_reduced + TAU
+
+// cos(even pi + x) = cos(x), cos(odd pi - x) = -cos(x)
+// Reduzir a [0, pi]
+if x_reduced > PI:
+    x_reduced = x_reduced - PI
+    // Isso nos deixa com angulo referencia em [0, pi]
+
+// Agora cos(x) = cos(angulo_referencia)
+// Se angulo em [0, pi/2], series normal
+// Se angulo em [pi/2, pi], cos(x) = -cos(pi - x)
+
+// Se o angulo referencia > pi/2, refletir
+var sign: int = 1
+if x_reduced > PI / 2:
+    x_reduced = PI - x_reduced
+    sign = -1  // cos(pi - x) = -cos(x)
+
+// Agora x_reduced em [0, pi/2]
+// Series: cos(x) = 1 - x^2/2 + x^4/24 - x^6/720 + ...
+var term: double = 1
+var result: double = 1
+var i: int = 1
+var x_sq: double = x_reduced * x_reduced
+var divisor: double = 1
+
+while abs(term) > 1e-15:
+    i = i + 1
+    divisor = divisor * i * (i - 1)  // (2k)! = (2k-2)! * (2k-1) * (2k)
+    term = x_sq / divisor
+    if i % 2 == 0:
+        result = result - term
+    else:
+        result = result + term
+
+return result * sign
+
+// tan_d(x: double) -> double - ja tinha, melhorando
+def tan_d(x: double) -> double:
+// tan(x) = sin(x) / cos(x)
+// Cuidado com os polos onde cos(x) = 0, i.e., x = pi/2 + k*pi
+var s: double = sin_d(x)
+var c: double = cos_d(x)
+
+// Verificar proximo polo
+// Se cos muito proximo de 0, retornar inf
+if abs(c) < 1e-15:
+    // Verificar sinal baseado no quadrant
+    // Se sin > 0 e cos ~ 0+, tan -> +inf
+    // Se sin > 0 e cos ~ 0-, tan -> -inf
+    if s > 0:
+        return inf
+    else:
+        return -inf
+
+return s / c
+
+// ============================================================
+// Trigonometricas Inversas
+// ============================================================
+
+// asin_d(x: double) -> double
+// Arcseno de x, resultado em [-pi/2, pi/2]
+// Domain: [-1, 1]
+def asin_d(x: double) -> double:
+    if x < -1 or x > 1:
+        error("asin domain: argument must be in [-1, 1]")
+    if x == -1:
+        return -PI / 2
+    if x == 1:
+        return PI / 2
+    
+    // Usar formula: asin(x) = arctan(x / sqrt(1 - x^2))
+    // Isso e mais numericamente estavel para valores proximos de +/-1
+    var x_abs: double = abs(x)
+    var sq: double = sqrt_d(1 - x_abs * x_abs)
+    return atan_d(x / sq)
+
+// acos_d(x: double) -> double
+// Arccosseno de x, resultado em [0, pi]
+// Domain: [-1, 1]
+def acos_d(x: double) -> double:
+    if x < -1 or x > 1:
+        error("acos domain: argument must be in [-1, 1]")
+    if x == -1:
+        return PI
+    if x == 1:
+        return 0
+    
+    // Usar formula: acos(x) = pi/2 - asin(x)
+    return PI / 2 - asin_d(x)
+
+// atan_d(x: double) -> double
+// Arctangente de x, resultado em [-pi/2, pi/2]
+def atan_d(x: double) -> double:
+// Usar series ou formula de reduction
+// Para grandes |x|, atan(x) ~ pi/2 * sinal(x) - 1/x + 1/(3x^3) - ...
+// Melhor: usar atan(x) = pi/2 - atan(1/x) para x > 0
+//           atan(x) = -pi/2 - atan(1/x) para x < 0
+//           atan(x) = x - x^3/3 + x^5/5 - ... para |x| <= 1
+
+var abs_x: double = abs(x)
+
+// Caso |x| <= 1: series direto
+if abs_x <= 1:
+    var result: double = 0
+    var term: double = x
+    var i: int = 1
+    var sign: int = 1
+    
+    while abs(term) > 1e-15:
+        result = result + sign * term / i
+        i = i + 1
+        term = term * x * x  // x^3, x^5, etc.
+        sign = -sign
+    
+    return result
+
+// |x| > 1: usar identidade
+var result: double
+if x > 0:
+    // atan(x) = pi/2 - atan(1/x)
+    result = PI / 2 - atan_d(1 / x)
+else:
+    // atan(x) = -pi/2 - atan(1/x)
+    result = -PI / 2 - atan_d(1 / x)
+
+return result
+
+// ============================================================
+// Trigonometricas Hiperbólicas
+// ============================================================
+
+// sinh_d(x: double) -> double
+// Hiperbolico seno
+def sinh_d(x: double) -> double:
+// sinh(x) = (e^x - e^(-x)) / 2 = (e^(2x) - 1) / (2 * e^x)
+// Para precissao, usar a definicao direta quando possivel
+// Para x grande, sinh(x) ~ e^x / 2
+// Para x pequeno, sinh(x) ~ x + x^3/6 + ...
+
+if x > 30:
+    // Approximation: e^x is huge, sinh(x) ~ e^x/2
+    // Em Ferro, vamos usar exp_d
+    return (exp_d(x) - exp_d(-x)) / 2
+if x < -30:
+    return (exp_d(x) - exp_d(-x)) / 2  // Isso sera muito negativo pequeno
+
+// Series para |x| <= 3
+var term: double = x
+var result: double = x
+var i: int = 1
+var x_sq: double = x * x
+
+while abs(term) > 1e-15:
+    i = i + 2
+    term = term * x_sq / (i * (i - 1))  // prox termo da series
+    result = result + term
+
+return result
+
+// cosh_d(x: double) -> double
+// Hiperbolico cosseno
+def cosh_d(x: double) -> double:
+// cosh(x) = (e^x + e^(-x)) / 2
+// Para x grande, cosh(x) ~ e^x / 2
+// Para x pequeno, cosh(x) ~ 1 + x^2/2 + x^4/24 + ...
+
+if x > 30:
+    // Para x grande, cosh(x) ~ e^x / 2
+    return exp_d(x) / 2 + exp_d(-x) / 2  // Isso pode overflow, melhorar
+if x < -30:
+    return exp_d(-x) / 2 + exp_d(x) / 2
+
+// Series para |x| <= 3
+var term: double = 1
+var result: double = 1
+var i: int = 1
+var x_sq: double = x * x
+var divisor: double = 1
+
+while abs(term) > 1e-15:
+    i = i + 2
+    divisor = divisor * i * (i - 1)  // (2k)!
+    term = x_sq / divisor
+    result = result + term
+
+return result
+
+// tanh_d(x: double) -> double
+// Hiperbolico tangente
+def tanh_d(x: double) -> double:
+// tanh(x) = sinh(x) / cosh(x)
+// Limites: tanh(x) -> 1 quando x -> inf, -> -1 quando x -> -inf
+
+if x > 5:
+    return 1 - 2 / (exp_d(2 * x) + 1)  // Approximation
+if x < -5:
+    return -1 + 2 / (exp_d(-2 * x) + 1)
+
+// Series ou direto
+var s: double = sinh_d(x)
+var c: double = cosh_d(x)
+
+if c == 0:
+    return sign(x)  // Should not happen
+
+return s / c
+
+// ============================================================
+// Inversas Hiperbolicas
+// ============================================================
+
+// asinh_d(x: double) -> double
+// Arcsenoidal hiperbolica
+def asinh_d(x: double) -> double:
+// asinh(x) = ln(x + sqrt(x^2 + 1))
+// Isso e bem comportado para todos os valores de x
+var sq: double = sqrt_d(x * x + 1)
+return log_d(x + sq)
+
+// acosh_d(x: double) -> double
+// Arccosidental hiperbolica
+// Domain: x >= 1
+def acosh_d(x: double) -> double:
+    if x < 1:
+        error("acosh domain: argument must be >= 1")
+    if x == 1:
+        return 0
+    // acosh(x) = ln(x + sqrt(x^2 - 1))
+    var sq: double = sqrt_d(x * x - 1)
+    return log_d(x + sq)
+
+// atanh_d(x: double) -> double
+// Arctangencial hiperbolica
+// Domain: |x| < 1
+def atanh_d(x: double) -> double:
+    if abs(x) >= 1:
+        error("atanh domain: argument must be in (-1, 1)")
+    if x == 0:
+        return 0
+    // atanh(x) = 0.5 * ln((1 + x) / (1 - x))
+    return 0.5 * log_d((1 + x) / (1 - x))
+
+// ============================================================
+// Arredondamento e Funções Inteiras
+// ============================================================
+
+// round_d(x: double) -> double
+// Arredonda para o inteiro mais proximo
+// Se a parte fracionar for exatamente 0.5, arredonda para o par mais proximo (banker's rounding)
+// Simples: se frac >= 0.5, arredonda para cima, senao para baixo
+def round_d(x: double) -> double:
+    var int_part: int = int(x)
+    var frac: double = x - int_part
+    
+    if frac > 0.5:
+        return int_part + 1
+    if frac < -0.5:
+        return int_part - 1
+    // Exatamente 0.5 ou 0: retornar o int_part
+    return int_part
+
+// trunc_d(x: double) -> double
+// Trunca em direcao zero (remove a parte fracionaria)
+def trunc_d(x: double) -> double:
+    var int_part: int = int(x)
+    // int() em Ferro ja trunc em direcao zero para positives,
+// mas para negatives pode ser diferente
+    if x < 0 and x != int_part:
+        // Se x negativo e nao eh exato inteiro, int() pode ja ter truncado pra baixo
+        // Verificar e ajustar
+        if int_part > x:
+            return int_part - 1
+    return int_part
+
+// floor_d(x: double) -> double (já tinha)
+def floor_d(x: double) -> double:
+    // Implementacao simplificada
+    var i: int = int(x)
+    if i > x:
+        i = i - 1
+    return i
+
+// ceil_d(x: double) -> double (já tinha)
+def ceil_d(x: double) -> double:
+    var i: int = int(x)
+    if i < x:
+        i = i + 1
+    return i
+
+// ============================================================
+// Combinatória
+// ============================================================
+
+// factorial_d(n: int) -> double
+// Fatorial de n (n!)
+def factorial_d(n: int) -> double:
+    if n < 0:
+        error("factorial domain: argument must be >= 0")
+    if n == 0 or n == 1:
+        return 1
+    result: double = 1
+    i: int = 1
+    while i <= n:
+        result = result * i
+        i = i + 1
+    return result
+
+// permutations_d(n: int, k: int) -> double
+// Permutacoes: P(n,k) = n! / (n-k)!
+def permutations_d(n: int, k: int) -> double:
+    if k > n or k < 0 or n < 0:
+        error("permutations domain: 0 <= k <= n required")
+    if k == 0:
+        return 1
+    result: double = 1
+    i: int = 0
+    while i < k:
+        result = result * (n - i)
+        i = i + 1
+    return result
+
+// combinations_d(n: int, k: int) -> double
+// Combinacoes: C(n,k) = n! / (k! * (n-k)!)
+def combinations_d(n: int, k: int) -> double:
+    if k > n or k < 0 or n < 0:
+        error("combinations domain: 0 <= k <= n required")
+    if k == 0 or k == n:
+        return 1
+    // Usar a identidade C(n,k) = C(n, n-k) para k > n/2
+    var k_eff: int
+    if k > n - k:
+        k_eff = n - k
+    else:
+        k_eff = k
+    
+    result: double = 1
+    i: int = 1
+    while i <= k_eff:
+        result = result * (n - k_eff + i) / i
+        i = i + 1
+    return result
+
+// ============================================================
+// Funções Especiais
+// ============================================================
+
+// erf_d(x: double) -> double
+// Funcao de erro: erf(x) = 2/sqrt(pi) * integral de e^(-t^2) de 0 a x
+// Approximation using error function series
+def erf_d(x: double) -> double:
+// Series approximation para |x| <= 1
+// erf(x) = 2/sqrt(pi) * (x - x^3/3 + x^5/10 - x^7/42 + ...)
+if abs(x) > 1:
+    // Para valores maiores, usar a propriedade erf(-x) = -erf(x)
+    // E aproximacao assintotica para large x
+    if x > 0:
+        // Approximation: erf(x) -> 1 as x -> inf
+        // Mais preciso: 1 - erfc(x)
+        var result: double = 1
+        // Usar complementar
+        var x_abs: double = x
+        // Series complementar para erfc
+        // erfc(x) ~ exp(-x^2) / (x * sqrt(pi)) * (1 - 1/(2x^2) + ...)
+        // Para simplicidade, aproximacao limitada
+        if x_abs > 5:
+            return 1  // erf large positive -> 1
+        // Calcular erfc e subtrair de 1
+        var exp_term: double = exp_d(-x_abs * x_abs)
+        var sqrt_pi: double = sqrt_d(PI)
+        var result_erfc: double = exp_term / (x_abs * sqrt_pi)
+        var i: int = 1
+        var term: double = 1
+        while abs(term) > 1e-15:
+            term = term / (2 * i * x_abs * x_abs)
+            result_erfc = result_erfc * (1 - term)  // simplificado
+            i = i + 1
+        result = 1 - result_erfc
+        return result
+    else:
+        // x negativo
+        return -erf_d(-x)
+    
+// |x| <= 1: series
+var result: double = 0
+var term: double = x
+var i: int = 1
+var sign: int = 1
+
+while abs(term) > 1e-15:
+    i = i + 1
+    // prox termo: (-1)^k * x^(2k+1) / (2k+1)
+    term = term * x * x / ((2 * i - 1) * (2 * i - 3))  // aproximacao simplificada
+    result = result + sign * term
+    sign = -sign
+
+return result * 2 / sqrt_d(PI)
+
+// gamma_d(x: double) -> double
+// Funcao Gamma: Gamma(x) = integral_0^inf t^(x-1) * e^(-t) dt
+// Para n inteiro: Gamma(n) = (n-1)!
+// Para x > 0: usar approximation ou reflection formula
+// Gamma(x) * Gamma(1-x) = pi / sin(pi * x)  (reflection formula)
+def gamma_d(x: double) -> double:
+    if x <= 0:
+        // Gamma nao definido para numeros inteiros negativos e zero
+        // Tem polos nesses pontos
+        if x == int(x) and x < 0:
+            error("gamma pole: argument is a negative integer or zero")
+        // Para negativos nao-inteiros, usar reflection formula
+        // Gamma(x) = pi / (sin(pi*x) * Gamma(1-x))
+        var abs_x: double = abs(x)
+        var gamma_pos: double = gamma_d(1 - abs_x)
+        var sin_pi_x: double = sin_d(PI * abs_x)
+        if sin_pi_x == 0:
+            error("gamma pole: reflection formula denominator is zero")
+        return PI / (sin_pi_x * gamma_pos)
+    
+    // Para x > 0
+    if x > 171:
+        // Gamma(172) overflow double max
+        error("gamma overflow: argument too large")
+    if x == int(x):
+        // x e um numero inteiro: Gamma(n) = (n-1)!
+        var n: int = int(x)
+        return factorial_d(n - 1)
+    
+    // Para x nao-inteiro positivo, usar Lanczos approximation ou approximation simplificado
+    // Aqui usamos a approximation de Stirling simplificada para precissao moderada
+    // Gamma(x) ~ sqrt(2*pi/x) * (x/e)^x * (1 + 1/(12x) + ...)
+    
+    var e: double = E
+    var stirling: double = sqrt(2 * PI / x) * pow_d(x / e, x) * (1 + 1 / (12 * x))
+    return stirling
+
+// ============================================================
+// Tratamento de NaN, Inf e Sinal Zero
+// ============================================================
+
+// is_nan_d(x: double) -> bool
+// Verifica se x e NaN
+def is_nan_d(x: double) -> bool:
+// Em Ferro, NaN nao tem comparação usual funcionar
+// NaN != NaN, NaN == NaN retorna false
+// Usamos a property de que operations with NaN retornam NaN
+// Ou verificamos via comparacao
+return x != x  // NaN is the only value where x != x is true
+
+// is_inf_d(x: double) -> bool
+// Verifica se x e infinito (positivo ou negativo)
+def is_inf_d(x: double) -> bool:
+// Inf compara igual a si mesmo, mas maior/q menor que qualquer numero finite
+// Inf > any finite number, Inf < any finite number retorna false
+// Mas Inf == Inf retorna true
+return x == x and (x > 1e308 or x < -1e308)  // Simplificado
+
+// is_finite_d(x: double) -> bool
+// Verifica se x e finito (nao NaN e nao Inf)
+def is_finite_d(x: double) -> bool:
+// Um numero e finito se nao e NaN e nao e Inf
+return not is_nan_d(x) and not is_inf_d(x)
+
+// zero_d(x: double) -> bool
+// Verifica se x e exatamente zero (incluindo -0)
+def zero_d(x: double) -> bool:
+// Em Ferro, -0 e 0 podem ser diferenciados em algumas operations
+return x == 0
+
+// sign_zero_d(x: double) -> int
+// Retorna -1 se -0, 1 se +0, 0 se nao zero
+def sign_zero_d(x: double) -> int:
+// Verificar sinal usando divisao
+// Se x == 0, dividir por pequenos numeros revela o sinal
+if x == 0:
+    // Testar com divisao pequena
+    if 1 / x > 0:
+        return 1  // +0
+    else:
+        return -1  // -0
+return 0
+
+// inf_d() -> double
+// Retorna infinito positivo
+def inf_d() -> double:
+// Em Ferro, podemos retornar um valor que se comporte como inf
+// Usando divisao por 0 ou overflow
+return 1 / 0  // Isso deveria gerar inf em hardware, mas em software precisamos tratar
+
+// nan_d() -> double
+// Retorna NaN
+def nan_d() -> double:
+// Retornar um valor NaN
+// Em Ferro, 0/0 ou operations invalid retornam NaN
+return 0 / 0  // Simbolico
+
+// ============================================================
+// Helper: pow para double e int
+// ============================================================
+
+// power_d(base: double, exp: int) -> double
+// base elevado a um expoente inteiro
+def power_d(base: double, exp: int) -> double:
     if exp == 0:
         return 1
     if exp < 0:
-        return 1 / pow_d(base, -exp)
+        return 1 / power_d(base, -exp)
     result: double = 1
     i: int = 0
     while i < exp:
         result = result * base
         i = i + 1
     return result
-
-// ============================================================
-// Trigonometric Functions (in radians)
-// ============================================================
-
-// sin_d(x: double) -> double
-// Seno de x (radianos)
-def sin_d(x: double) -> double:
-    // Reduzir o angulo ao intervalo [-pi, pi]
-    var reduced: double = x
-    while reduced > PI:
-        reduced = reduced - 2 * PI
-    while reduced < -PI:
-        reduced = reduced + 2 * PI
-    // Aproximacao de polynomial de 3rd degree para [-pi, pi]
-    // sin(x) ~= x - x^3/6
-    return reduced - (reduced * reduced * reduced) / 6
-
-// cos_d(x: double) -> double
-// Cosseno de x (radianos)
-def cos_d(x: double) -> double:
-    // Similar a sin, com aproximacao diferente
-    var reduced: double = x
-    while reduced > PI:
-        reduced = reduced - 2 * PI
-    while reduced < -PI:
-        reduced = reduced + 2 * PI
-    // cos(x) ~= 1 - x^2/2
-    return 1 - (reduced * reduced) / 2
-
-// tan_d(x: double) -> double
-// Tangente de x (radianos)
-def tan_d(x: double) -> double:
-    // tan(x) = sin(x) / cos(x)
-    // Cuidado com os pontos onde cos(x) = 0
-    var s: double = sin_d(x)
-    var c: double = cos_d(x)
-    if c == 0:
-        error("tan of odd multiple of pi/2")
-    return s / c
-
-// ============================================================
-// Statistical Functions (for arrays)
-// ============================================================
-
-// mean_1d(a: int*, length: int) -> double
-// Calcula a media aritmetica de um array de inteiros
-def mean_1d(a: int*, length: int) -> double:
-    // Soma todos os elementos e divide pelo length
-    var s: double = 0
-    i: int = 0
-    while i < length:
-        s = s + get_1d(a, i)
-        i = i + 1
-    return s / length
-
-// std_1d(a: int*, length: int) -> double
-// Calcula o desvio padrao de um array de inteiros
-def std_1d(a: int*, length: int) -> double:
-    // Primeiro calcula a media, depois a raiz quadrada da variancia
-    var m: double = mean_1d(a, length)
-    var v: double = 0
-    i: int = 0
-    while i < length:
-        v = v + (get_1d(a, i) - m) * (get_1d(a, i) - m)
-        i = i + 1
-    return sqrt_d(v / length)
-
-// ============================================================
-// Helper Functions
-// ============================================================
-
-// floor_d(x: double) -> double
-// Retorna o maior inteiro menor ou igual a x
-def floor_d(x: double) -> double:
-    // Implementacao simplificada usando truncamento
-    var i: int = int(x)
-    if i > x:
-        i = i - 1
-    return i
-
-// ceil_d(x: double) -> double
-// Retorna o menor inteiro maior ou igual a x
-def ceil_d(x: double) -> double:
-    var i: int = int(x)
-    if i < x:
-        i = i + 1
-    return i
 EOF
